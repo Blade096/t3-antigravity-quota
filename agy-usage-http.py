@@ -41,6 +41,9 @@ DEFAULT_MAX_STALE_SECS = int(os.environ.get("AGY_USAGE_MAX_STALE_SECS", "1800"))
 DEFAULT_COLD_WAIT_SECS = 8.0
 DEFAULT_INSTANCE_ID = os.environ.get("AGY_PROVIDER_INSTANCE_ID", "antigravity")
 DEFAULT_LANG = os.environ.get("AGY_USAGE_LANG", "en").lower()
+VALID_STYLES = ("bars", "lines", "plain", "theme")
+_env_style = os.environ.get("AGY_USAGE_STYLE", "bars").lower()
+DEFAULT_STYLE = _env_style if _env_style in VALID_STYLES else "bars"
 AUTH_TOKEN = os.environ.get("AGY_USAGE_TOKEN", "").strip()
 
 CACHE_DIR = Path.home() / ".cache"
@@ -120,15 +123,28 @@ def normalize_group(raw_group: str) -> tuple[str, str, int]:
     return slugify(cleaned), cleaned, order
 
 
-def make_unicode_bar(remaining_pct: float, segments: int = 10) -> str:
+def _bar_filled_count(remaining_pct: float, segments: int = 10) -> int:
     pct = max(0.0, min(100.0, remaining_pct))
-    fill_ch = "🟩" if pct >= 50 else ("🟨" if pct >= 20 else "🟥")
     filled = int(round(pct / 100.0 * segments))
     if pct < 100.0 and filled == segments:
         filled = segments - 1
     elif pct > 0.0 and filled == 0:
         filled = 1
+    return filled
+
+
+def make_unicode_bar(remaining_pct: float, segments: int = 10) -> str:
+    pct = max(0.0, min(100.0, remaining_pct))
+    fill_ch = "🟩" if pct >= 50 else ("🟨" if pct >= 20 else "🟥")
+    filled = _bar_filled_count(pct, segments)
     return (fill_ch * filled) + ("⬜" * (segments - filled))
+
+
+def make_stock_bar(remaining_pct: float, style: str, segments: int = 10) -> str:
+    filled = _bar_filled_count(remaining_pct, segments)
+    if style == "lines":
+        return ("━" * filled) + ("─" * (segments - filled))
+    return ("█" * filled) + ("░" * (segments - filled))
 
 
 def log(msg: str) -> None:
@@ -259,62 +275,113 @@ def apply_pace_marker(bar: str, resets_at: str | None, window_mins: int | None) 
     return "".join(chars)
 
 
-def format_window_obj(
-    g_slug: str,
-    g_label: str,
+def build_raw_entry(
+    raw_group: str,
     raw_window: str,
     remaining_pct: float,
     raw_reset: str | None,
-    lang: str,
-    plain_labels: bool,
-) -> tuple[int, dict]:
-    w_map = WINDOW_LABELS.get(lang, WINDOW_LABELS["en"])
+) -> dict:
+    g_slug, g_label, g_order = normalize_group(raw_group)
     w_key = raw_window.lower().strip()
-    w_slug, w_kind, w_label, w_mins, w_order = w_map.get(
+    en_meta = WINDOW_LABELS["en"].get(
         w_key, (slugify(raw_window), "other", raw_window, None, 99)
     )
-
+    zh_meta = WINDOW_LABELS["zh"].get(w_key, en_meta)
+    w_slug, w_kind, w_label_en, w_mins, w_order = en_meta
+    w_label_zh = zh_meta[2]
     clamped_rem = max(0.0, min(100.0, remaining_pct))
-    used_pct = round(100.0 - clamped_rem)
-    rem_display = int(round(clamped_rem))
-    resets_at = parse_reset_iso(raw_reset)
-    title = f"{g_label} · {w_label}"
-
-    if plain_labels:
-        label = title
-    else:
-        bar = apply_pace_marker(make_unicode_bar(clamped_rem), resets_at, w_mins)
-        label = f"{bar}{title}\n{rem_display}%"
-
-    window_obj: dict = {
-        "id": f"{g_slug}_{w_slug}",
-        "kind": w_kind,
-        "label": label,
-        "usedPercent": int(used_pct),
+    return {
+        "gSlug": g_slug,
+        "gLabel": g_label,
+        "gOrder": g_order,
+        "wSlug": w_slug,
+        "wKind": w_kind,
+        "wLabelEn": w_label_en,
+        "wLabelZh": w_label_zh,
+        "wMins": w_mins,
+        "wOrder": w_order,
+        "remainingPct": round(clamped_rem, 4),
+        "resetsAt": parse_reset_iso(raw_reset),
     }
-    if resets_at:
-        window_obj["resetsAt"] = resets_at
-    if w_mins is not None:
-        window_obj["windowDurationMins"] = w_mins
-    return w_order, window_obj
 
 
-def _build_flat_account(windows: list[dict], instance_id: str) -> list[dict]:
-    if not windows:
+def format_entries_to_accounts(
+    entries: list[dict], instance_id: str, lang: str, style: str
+) -> list[dict]:
+    if not entries:
         return []
-    acct: dict = {
-        "id": "antigravity",
-        "label": "Antigravity",
-        "windows": windows,
-    }
-    if instance_id:
-        acct["providerInstanceId"] = instance_id
-    return [acct]
+    ordered = sorted(
+        entries,
+        key=lambda e: (e["gOrder"], e["gSlug"], e["wOrder"], f"{e['gSlug']}_{e['wSlug']}"),
+    )
+
+    if style == "theme":
+        windows: list[dict] = []
+        for e in ordered:
+            rem = max(0.0, min(100.0, float(e["remainingPct"])))
+            used_pct = int(round(100.0 - rem))
+            rem_display = int(round(rem))
+            w_label = e["wLabelZh"] if lang == "zh" else e["wLabelEn"]
+            title = f"{e['gLabel']} · {w_label}"
+            bar = apply_pace_marker(make_unicode_bar(rem), e.get("resetsAt"), e.get("wMins"))
+            win: dict = {
+                "id": f"{e['gSlug']}_{e['wSlug']}",
+                "kind": e["wKind"],
+                "label": f"{bar}{title}\n{rem_display}%",
+                "usedPercent": used_pct,
+            }
+            if e.get("resetsAt"):
+                win["resetsAt"] = e["resetsAt"]
+            if e.get("wMins") is not None:
+                win["windowDurationMins"] = e["wMins"]
+            windows.append(win)
+        acct: dict = {
+            "id": "antigravity",
+            "label": "Antigravity",
+            "windows": windows,
+        }
+        if instance_id:
+            acct["providerInstanceId"] = instance_id
+        return [acct]
+
+    # Stock-friendly grouped accounts (`bars`, `lines`, `plain`):
+    # Group by model (`Gemini`, `Claude & GPT`, ...), no duplicate subtitle or %,
+    # fixed-width monochrome Unicode bar before window name for crisp alignment.
+    grouped: dict[str, dict] = {}
+    for e in ordered:
+        g_slug = e["gSlug"]
+        if g_slug not in grouped:
+            acct = {
+                "id": f"antigravity_{g_slug}",
+                "label": e["gLabel"],
+                "windows": [],
+            }
+            if instance_id:
+                acct["providerInstanceId"] = instance_id
+            grouped[g_slug] = acct
+        rem = max(0.0, min(100.0, float(e["remainingPct"])))
+        used_pct = int(round(100.0 - rem))
+        w_label = e["wLabelZh"] if lang == "zh" else e["wLabelEn"]
+        if style == "plain":
+            label = w_label
+        else:
+            bar = make_stock_bar(rem, style)
+            label = f"{bar}\u2002{w_label}"
+        win = {
+            "id": f"{g_slug}_{e['wSlug']}",
+            "kind": e["wKind"],
+            "label": label,
+            "usedPercent": used_pct,
+        }
+        if e.get("resetsAt"):
+            win["resetsAt"] = e["resetsAt"]
+        if e.get("wMins") is not None:
+            win["windowDurationMins"] = e["wMins"]
+        grouped[g_slug]["windows"].append(win)
+    return list(grouped.values())
 
 
-def parse_json_usage_to_accounts(
-    stdout: str, instance_id: str, lang: str, plain_labels: bool
-) -> list[dict] | None:
+def parse_json_usage_to_entries(stdout: str) -> list[dict] | None:
     try:
         doc = json.loads(stdout)
     except json.JSONDecodeError:
@@ -332,7 +399,7 @@ def parse_json_usage_to_accounts(
     if not isinstance(groups_raw, list) or not groups_raw:
         return None
 
-    win_entries: list[tuple[int, str, int, dict]] = []
+    entries: list[dict] = []
     for grp in groups_raw:
         if not isinstance(grp, dict):
             continue
@@ -340,33 +407,22 @@ def parse_json_usage_to_accounts(
         buckets = grp.get("buckets")
         if not raw_group or not isinstance(buckets, list) or not buckets:
             continue
-
-        g_slug, g_label, g_order = normalize_group(raw_group)
         for b in buckets:
             if not isinstance(b, dict):
                 continue
             frac = parse_finite_float(b.get("remaining_fraction"))
             if frac is None:
                 continue
-            rem_pct = frac * 100.0
             raw_win = str(b.get("window") or b.get("name") or "other")
-            w_order, window_obj = format_window_obj(
-                g_slug, g_label, raw_win, rem_pct, b.get("reset_time"), lang, plain_labels
-            )
-            win_entries.append((g_order, g_slug, w_order, window_obj))
+            entries.append(build_raw_entry(raw_group, raw_win, frac * 100.0, b.get("reset_time")))
 
-    if not win_entries:
-        return None
-    win_entries.sort(key=lambda item: (item[0], item[1], item[2], item[3]["id"]))
-    return _build_flat_account([item[3] for item in win_entries], instance_id)
+    return entries or None
 
 
-def parse_text_usage_to_accounts(
-    stdout: str, instance_id: str, lang: str, plain_labels: bool
-) -> list[dict]:
+def parse_text_usage_to_entries(stdout: str) -> list[dict]:
     if not isinstance(stdout, str):
         return []
-    win_entries: list[tuple[int, str, int, dict]] = []
+    entries: list[dict] = []
     for line in stdout.splitlines():
         line = line.strip()
         if not line or line.lower().startswith("quota"):
@@ -395,14 +451,9 @@ def parse_text_usage_to_accounts(
             remaining_pct = parsed_pct
             raw_reset = m.group("reset").strip()
 
-        g_slug, g_label, g_order = normalize_group(raw_group)
-        w_order, window_obj = format_window_obj(
-            g_slug, g_label, raw_window, remaining_pct, raw_reset, lang, plain_labels
-        )
-        win_entries.append((g_order, g_slug, w_order, window_obj))
+        entries.append(build_raw_entry(raw_group, raw_window, remaining_pct, raw_reset))
 
-    win_entries.sort(key=lambda item: (item[0], item[1], item[2], item[3]["id"]))
-    return _build_flat_account([item[3] for item in win_entries], instance_id)
+    return entries
 
 
 ERROR_MESSAGES = {
@@ -422,7 +473,7 @@ class UsageCache:
         ttl_secs: int,
         instance_id: str,
         lang: str,
-        plain_labels: bool,
+        style: str,
         agy_bin: str,
         cache_file: Path,
         max_stale_secs: int = DEFAULT_MAX_STALE_SECS,
@@ -431,7 +482,7 @@ class UsageCache:
         self.max_stale_secs = max(self.ttl_secs, max_stale_secs)
         self.instance_id = instance_id
         self.lang = lang
-        self.plain_labels = plain_labels
+        self.style = style
         self.agy_bin = agy_bin
         self.cache_file = cache_file
         self._lock = threading.Lock()
@@ -440,7 +491,7 @@ class UsageCache:
         self._active_proc: subprocess.Popen[str] | None = None
         self._refresh_done = threading.Event()
         self._refresh_done.set()
-        self._payload: dict | None = None
+        self._entries: list[dict] | None = None
         self._fetched_at: float = 0.0
         self._backoff_secs: int = 0
         self._next_retry_at: float = 0.0
@@ -449,15 +500,17 @@ class UsageCache:
 
     def _config_key(self) -> dict:
         return {
-            "layout": "flat-v2",
-            "instanceId": self.instance_id,
-            "lang": self.lang,
-            "plain": self.plain_labels,
+            "layout": "entries-v3",
             "agyBin": self.agy_bin,
         }
 
-    def _build_payload(self, accounts: list[dict]) -> dict:
-        return {"version": 1, "accounts": accounts}
+    def _build_payload(self, entries: list[dict], lang: str | None = None, style: str | None = None) -> dict:
+        use_lang = lang if lang in ("en", "zh") else self.lang
+        use_style = style if style in VALID_STYLES else self.style
+        return {
+            "version": 1,
+            "accounts": format_entries_to_accounts(entries, self.instance_id, use_lang, use_style),
+        }
 
     def _load_disk_cache(self) -> None:
         try:
@@ -469,23 +522,23 @@ class UsageCache:
             if data.get("config") != self._config_key():
                 log(f"Ignoring disk cache {self.cache_file} (config changed)")
                 return
-            payload = data.get("payload")
+            entries = data.get("entries")
             fetched_at = parse_finite_float(data.get("fetchedAt"))
             age = (time.time() - fetched_at) if fetched_at is not None else None
             if (
                 age is not None
                 and 0.0 <= age < self.max_stale_secs
-                and isinstance(payload, dict)
-                and payload.get("version") == 1
-                and payload.get("accounts")
+                and isinstance(entries, list)
+                and entries
+                and all(isinstance(e, dict) and "gSlug" in e and "remainingPct" in e for e in entries)
             ):
-                self._payload = payload
+                self._entries = entries
                 self._fetched_at = fetched_at
                 log(f"Loaded warm cache from {self.cache_file}")
         except Exception as exc:
             log(f"Ignore unreadable cache file: {exc}")
 
-    def _save_disk_cache(self, payload: dict, fetched_at: float) -> None:
+    def _save_disk_cache(self, entries: list[dict], fetched_at: float) -> None:
         try:
             _write_private_atomic(
                 self.cache_file,
@@ -493,7 +546,7 @@ class UsageCache:
                     {
                         "fetchedAt": fetched_at,
                         "config": self._config_key(),
-                        "payload": payload,
+                        "entries": entries,
                     },
                     ensure_ascii=False,
                     indent=2,
@@ -573,12 +626,10 @@ class UsageCache:
                 if self._closing:
                     return
 
-            accounts = None
+            entries = None
             if proc.returncode == 0 and stdout:
-                accounts = parse_json_usage_to_accounts(
-                    stdout, self.instance_id, self.lang, self.plain_labels
-                )
-                if not accounts:
+                entries = parse_json_usage_to_entries(stdout)
+                if not entries:
                     # Fallback if CLI returned text or response string inside JSON object
                     resp_text = stdout
                     try:
@@ -587,22 +638,19 @@ class UsageCache:
                             resp_text = parsed_doc["response"]
                     except Exception:
                         pass
-                    accounts = parse_text_usage_to_accounts(
-                        resp_text, self.instance_id, self.lang, self.plain_labels
-                    )
+                    entries = parse_text_usage_to_entries(resp_text)
 
-            if proc.returncode == 0 and accounts:
-                payload = self._build_payload(accounts)
+            if proc.returncode == 0 and entries:
                 now = time.time()
                 with self._lock:
-                    self._payload = payload
+                    self._entries = entries
                     self._fetched_at = now
                     self._backoff_secs = 0
                     self._next_retry_at = 0.0
                     self._last_error_code = None
-                self._save_disk_cache(payload, now)
-                total_windows = sum(len(a["windows"]) for a in accounts)
-                log(f"Refreshed agy quota ({len(accounts)} groups, {total_windows} windows) in {now - t0:.1f}s")
+                self._save_disk_cache(entries, now)
+                groups_count = len({e["gSlug"] for e in entries})
+                log(f"Refreshed agy quota ({groups_count} groups, {len(entries)} windows) in {now - t0:.1f}s")
             else:
                 code = "cli_failed" if proc.returncode != 0 else "parse_failed"
                 with self._lock:
@@ -673,7 +721,7 @@ class UsageCache:
     def get_health(self) -> dict:
         now = time.time()
         with self._lock:
-            has_cache = self._payload is not None
+            has_cache = self._entries is not None
             age = round(now - self._fetched_at, 1) if has_cache else None
             expired = has_cache and (now - self._fetched_at) >= self.max_stale_secs
             return {
@@ -682,17 +730,23 @@ class UsageCache:
                 "ageSeconds": age,
                 "ttlSeconds": self.ttl_secs,
                 "maxStaleSeconds": self.max_stale_secs,
+                "style": self.style,
+                "lang": self.lang,
                 "errorCode": self._last_error_code,
             }
 
     def get_snapshot(
-        self, force_refresh: bool = False, cold_wait_secs: float = DEFAULT_COLD_WAIT_SECS
+        self,
+        force_refresh: bool = False,
+        cold_wait_secs: float = DEFAULT_COLD_WAIT_SECS,
+        lang: str | None = None,
+        style: str | None = None,
     ) -> tuple[dict | None, dict]:
         now = time.time()
         wait_evt: threading.Event | None = None
         should_wait = False
         with self._lock:
-            has_cache = self._payload is not None
+            has_cache = self._entries is not None
             age = (now - self._fetched_at) if has_cache else None
             expired = has_cache and age is not None and age >= self.max_stale_secs
             stale = (not has_cache) or (age is not None and age >= self.ttl_secs)
@@ -709,12 +763,12 @@ class UsageCache:
 
         now2 = time.time()
         with self._lock:
-            has_cache = self._payload is not None
+            has_cache = self._entries is not None
             age = (now2 - self._fetched_at) if has_cache else None
             expired = has_cache and age is not None and age >= self.max_stale_secs
-            payload = self._payload if (has_cache and not expired) else None
+            entries = list(self._entries) if (has_cache and not expired and self._entries) else None
             retry_after = 5 if self._refreshing else max(5, int(math.ceil(self._next_retry_at - now2)))
-            if payload is None:
+            if entries is None:
                 if self._refreshing:
                     error_code = "warming_up"
                 elif expired:
@@ -724,14 +778,15 @@ class UsageCache:
             else:
                 error_code = None
             meta = {
-                "cached": payload is not None,
+                "cached": entries is not None,
                 "refreshing": self._refreshing,
                 "ageSeconds": round(age, 1) if age is not None else None,
                 "ttlSeconds": self.ttl_secs,
                 "errorCode": error_code,
                 "retryAfter": retry_after,
             }
-            return payload, meta
+        payload = self._build_payload(entries, lang=lang, style=style) if entries is not None else None
+        return payload, meta
 
 
 def make_handler(cache: UsageCache, server_pid: int):
@@ -771,7 +826,18 @@ def make_handler(cache: UsageCache, server_pid: int):
                     return
                 qs = urllib.parse.parse_qs(parsed.query)
                 force = qs.get("refresh", ["0"])[0] in ("1", "true", "yes")
-                payload, meta = cache.get_snapshot(force_refresh=force, cold_wait_secs=DEFAULT_COLD_WAIT_SECS)
+                q_style = qs.get("style", [None])[0]
+                if q_style is not None:
+                    q_style = q_style.lower().strip()
+                q_lang = qs.get("lang", [None])[0]
+                if q_lang is not None:
+                    q_lang = q_lang.lower().strip()
+                payload, meta = cache.get_snapshot(
+                    force_refresh=force,
+                    cold_wait_secs=DEFAULT_COLD_WAIT_SECS,
+                    lang=q_lang,
+                    style=q_style,
+                )
                 if payload is None:
                     code = meta.get("errorCode") or "warming_up"
                     self._send_json(
@@ -854,11 +920,12 @@ def _is_bridge_process(pid: int, host: str, port: int) -> bool:
 def cmd_serve(args: argparse.Namespace) -> int:
     cache_file, pid_file, _ = endpoint_files(args.host, args.port)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    effective_style = "plain" if args.plain else args.style
     cache = UsageCache(
         ttl_secs=args.ttl,
         instance_id=args.instance_id,
         lang=args.lang,
-        plain_labels=args.plain,
+        style=effective_style,
         agy_bin=args.agy_bin,
         cache_file=cache_file,
         max_stale_secs=args.max_stale,
@@ -873,7 +940,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     log(
         f"Listening on http://{args.host}:{args.port}/usage "
-        f"(ttl={args.ttl}s, max_stale={cache.max_stale_secs}s, lang={args.lang}, instance={args.instance_id})"
+        f"(ttl={args.ttl}s, max_stale={cache.max_stale_secs}s, lang={args.lang}, "
+        f"style={effective_style}, instance={args.instance_id})"
     )
 
     def handle_term(_signum, _frame) -> None:
@@ -925,12 +993,12 @@ def cmd_start(args: argparse.Namespace) -> int:
         args.instance_id,
         "--lang",
         args.lang,
+        "--style",
+        "plain" if args.plain else args.style,
         "--agy-bin",
         args.agy_bin,
         "--warm",
     ]
-    if args.plain:
-        cmd.append("--plain")
     with open(log_file, "a", encoding="utf-8") as log_f:
         subprocess.Popen(
             cmd,
@@ -1029,7 +1097,13 @@ def main() -> int:
     )
     parser.add_argument("--instance-id", default=DEFAULT_INSTANCE_ID, help="T3 providerInstanceId (default: antigravity)")
     parser.add_argument("--lang", choices=["en", "zh"], default=DEFAULT_LANG, help="Window label language (default: en)")
-    parser.add_argument("--plain", action="store_true", help="Plain labels without Unicode meter blocks")
+    parser.add_argument(
+        "--style",
+        choices=list(VALID_STYLES),
+        default=DEFAULT_STYLE,
+        help="Display style: bars (default, stock theme), lines, plain, or theme (for custom T3 theme)",
+    )
+    parser.add_argument("--plain", action="store_true", help="Alias for --style plain")
     parser.add_argument("--agy-bin", default="agy", help="Path to agy executable (default: agy)")
     parser.add_argument("--warm", action="store_true", help="Warm cache once on startup")
     args = parser.parse_args()

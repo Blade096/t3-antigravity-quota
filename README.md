@@ -74,12 +74,12 @@ python3 agy-usage-http.py stop
 
 1. Open **Settings → Providers → Usage providers → Add HTTP source** (`设置 → 提供商 → 用量数据提供方 → 添加 HTTP 来源`).
 2. Fill in:
-   - **URL**: `http://127.0.0.1:18766/usage`
+   - **URL**: `http://127.0.0.1:18766/usage` *(clean grouped `█████████░` monochrome bars out of the box on T3's stock theme — or `http://127.0.0.1:18766/usage?style=theme` if you import the custom pooled-bar theme below)*
    - **Bearer Token**: *(leave blank unless you set `AGY_USAGE_TOKEN`)*
    - **Label**: `Antigravity`
-3. *(Optional)* To get the pooled `#8c7bd1` progress-bar UI shown in the screenshots above, import [`themes/t3-default-antigravity.json`](themes/t3-default-antigravity.json) — it automatically follows T3 Code's UI language (`left` / `剩余` / `剩餘` / `残り` / `남음` / `übrig` / `restante` / `restant` / `осталось` / `kvar`) via `:lang(...)` and supports both Light and Dark modes.
+3. *(Optional)* To get the native `#8c7bd1` pooled progress-bar UI shown in the screenshots above, import [`themes/t3-default-antigravity.json`](themes/t3-default-antigravity.json) and point the source URL to `http://127.0.0.1:18766/usage?style=theme` (or start the bridge with `--style theme`). The theme automatically follows T3 Code's UI language (`left` / `剩余` / `剩餘` / `残り` / `남음` / `übrig` / `restante` / `restant` / `осталось` / `kvar`) via `:lang(...)` and supports both Light and Dark modes.
 
-   > Even **without** importing the custom theme, the HTTP source works out of the box and shows colored square progress bars (`🟩🟩🟩🟩🟩🟩🟩🟩🟩⬜`) inside T3's default card. Pass `--plain` if you prefer plain text labels without emoji blocks (**do not combine `--plain` with the custom pooled-bar theme**, as the theme expects meter-prefixed labels).
+   > You can switch display styles live via query parameter (`?style=bars`, `?style=lines`, `?style=plain`, `?style=theme`) or `?lang=en|zh` without restarting the bridge — all styles share the same cached snapshot.
 
 ---
 
@@ -91,8 +91,9 @@ python3 agy-usage-http.py stop
 | `--ttl` / `AGY_USAGE_TTL_SECS` | `300` | Minimum cooldown between `agy` refreshes (seconds) |
 | `--max-stale` / `AGY_USAGE_MAX_STALE_SECS` | `1800` | Max age (seconds) to keep serving a cached snapshot when refreshes fail before returning `503` |
 | `--instance-id` / `AGY_PROVIDER_INSTANCE_ID` | `antigravity` | T3 `providerInstanceId` to attach the card to (does not switch `agy` login) |
-| `--lang` / `AGY_USAGE_LANG` | `en` | Window labels: `en` or `zh` |
-| `--plain` | `false` | Emit plain labels (`5-Hour`, `Weekly`) for stock-theme use only (not for custom theme) |
+| `--lang` / `AGY_USAGE_LANG` | `en` | Window labels: `en` or `zh` (also overridable per-request via `?lang=`) |
+| `--style` / `AGY_USAGE_STYLE` | `bars` | Display style: `bars` (`█████████░`, stock theme default), `lines` (`━━━━━━━━━─`), `plain`, or `theme` (for `themes/t3-default-antigravity.json`; overridable per-request via `?style=`) |
+| `--plain` | `false` | Alias for `--style plain` |
 | `--agy-bin` | `agy` | Custom path to the `agy` binary |
 | `AGY_USAGE_TOKEN` | *(empty)* | Optional Bearer token required on `/usage` `Authorization` header |
 
