@@ -168,8 +168,9 @@ function buildWoffFont({ familyName, barX0, barX1, barY0, barY1, radius, stripeW
   }
 
   // Pace marker layer glyphs for 19 steps (5%..95%, step = p / 20)
+  // Native PR #22408: 6px cutout (haloHalfW=60 -> 3px each side) + 2px tick (tickHalfW=20 -> 1px each side)
   const isCompact = advanceWidth > 0;
-  const haloHalfW = isCompact ? 34 : 55;
+  const haloHalfW = isCompact ? 34 : 60;
   const tickHalfW = isCompact ? 14 : 20;
   const tickInsetY = isCompact ? 18 : 40;
   const tickRad = isCompact ? 14 : 20;
@@ -454,7 +455,8 @@ const AGV_SVG_DATA_URL =
     `</svg>`,
   );
 
-const CARD_SEL = `section.space-y-3.rounded-xl.border.p-4:has(> h2 + div.space-y-1 + div.space-y-1:last-child):not(:has(> div.space-y-1 > div.flex.justify-between.gap-3.text-sm.text-muted-foreground:nth-child(4))):not(:has(> div.space-y-1 > h3 + div.flex.justify-between.gap-3.text-sm.text-muted-foreground:last-child))`;
+// Matches our flat 1-account Antigravity HTTP card (any 2+ windows, including Gemini 4 Argon · Weekly!)
+const CARD_SEL = `section.space-y-3.rounded-xl.border.p-4:has(> h2 + div.space-y-1:last-child > h3 + div.flex.justify-between.gap-3.text-sm.text-muted-foreground + div.flex.justify-between.gap-3.text-sm.text-muted-foreground)`;
 const ROW_SEL = `${CARD_SEL} > div.space-y-1 > h3 ~ div.flex.justify-between.gap-3.text-sm.text-muted-foreground`;
 
 function buildCss(leftSuffix) {
@@ -520,14 +522,20 @@ ${ROW_SEL} > span:first-child {
   font-family: "T3 Antigravity Compact Dark", var(--font-sans, system-ui);
 }
 
-/* Match T3 native UsageLimitsPooled section */
+/* Match T3 native UsageLimitsPooled section (flat window cards under Antigravity header) */
 ${CARD_SEL} {
   container: t3-antigravity / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   border: none !important;
   padding: 0 !important;
   background: transparent !important;
   border-radius: 0 !important;
   box-shadow: none !important;
+}
+${CARD_SEL} > * {
+  margin-top: 0 !important;
 }
 ${CARD_SEL} > h2 {
   display: flex;
@@ -544,6 +552,9 @@ ${CARD_SEL} > h2::before {
   flex-shrink: 0;
   background: url("${AGV_SVG_DATA_URL}") center / contain no-repeat;
 }
+${CARD_SEL} > div.space-y-1 > h3 {
+  display: none !important;
+}
 
 @container t3-antigravity (min-width: 716px) {
   ${CARD_SEL} > div.space-y-1 {
@@ -553,12 +564,6 @@ ${CARD_SEL} > h2::before {
   }
   ${CARD_SEL} > div.space-y-1 > * {
     margin-top: 0 !important;
-  }
-  ${CARD_SEL} > div.space-y-1 > h3 {
-    color: var(--muted-foreground);
-    font-size: 12px;
-    font-weight: 500;
-    margin-top: 2px !important;
   }
   ${ROW_SEL} {
     position: relative;

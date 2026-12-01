@@ -81,8 +81,8 @@ QUOTA_LINE_RE = re.compile(
 
 WINDOW_LABELS = {
     "en": {
-        "5h": ("five_hour", "session", "5-Hour", 300, 1),
-        "five hour limit remaining": ("five_hour", "session", "5-Hour", 300, 1),
+        "5h": ("five_hour", "session", "5-hour", 300, 1),
+        "five hour limit remaining": ("five_hour", "session", "5-hour", 300, 1),
         "weekly": ("weekly", "weekly", "Weekly", 10080, 2),
         "weekly limit remaining": ("weekly", "weekly", "Weekly", 10080, 2),
         "daily": ("daily", "session", "Daily", 1440, 1),
@@ -103,9 +103,21 @@ WINDOW_LABELS = {
 }
 
 GROUP_SPEC = {
-    "gemini models": ("gemini", "✦ Gemini Models", 1),
-    "claude and gpt models": ("claude_gpt", "◈ Claude & GPT Models", 2),
+    "gemini models": ("gemini", "Gemini", 1),
+    "gemini 4 argon": ("gemini_4_argon", "Gemini 4 Argon", 2),
+    "gemini 4 argon models": ("gemini_4_argon", "Gemini 4 Argon", 2),
+    "claude and gpt models": ("claude_gpt", "Claude & GPT", 3),
+    "claude & gpt models": ("claude_gpt", "Claude & GPT", 3),
 }
+
+
+def normalize_group(raw_group: str) -> tuple[str, str, int]:
+    key = raw_group.lower().strip()
+    if key in GROUP_SPEC:
+        return GROUP_SPEC[key]
+    cleaned = re.sub(r"\s+models$", "", raw_group.strip(), flags=re.IGNORECASE)
+    order = 2 if key.startswith("gemini") else 99
+    return slugify(cleaned), cleaned, order
 
 
 def make_unicode_bar(remaining_pct: float, segments: int = 10) -> str:
@@ -249,6 +261,7 @@ def apply_pace_marker(bar: str, resets_at: str | None, window_mins: int | None) 
 
 def format_window_obj(
     g_slug: str,
+    g_label: str,
     raw_window: str,
     remaining_pct: float,
     raw_reset: str | None,
@@ -265,12 +278,13 @@ def format_window_obj(
     used_pct = round(100.0 - clamped_rem)
     rem_display = int(round(clamped_rem))
     resets_at = parse_reset_iso(raw_reset)
+    title = f"{g_label} · {w_label}"
 
     if plain_labels:
-        label = w_label
+        label = title
     else:
         bar = apply_pace_marker(make_unicode_bar(clamped_rem), resets_at, w_mins)
-        label = f"{bar}{w_label}\n{rem_display}%"
+        label = f"{bar}{title}\n{rem_display}%"
 
     window_obj: dict = {
         "id": f"{g_slug}_{w_slug}",
@@ -283,6 +297,19 @@ def format_window_obj(
     if w_mins is not None:
         window_obj["windowDurationMins"] = w_mins
     return w_order, window_obj
+
+
+def _build_flat_account(windows: list[dict], instance_id: str) -> list[dict]:
+    if not windows:
+        return []
+    acct: dict = {
+        "id": "antigravity",
+        "label": "Antigravity",
+        "windows": windows,
+    }
+    if instance_id:
+        acct["providerInstanceId"] = instance_id
+    return [acct]
 
 
 def parse_json_usage_to_accounts(
@@ -305,7 +332,7 @@ def parse_json_usage_to_accounts(
     if not isinstance(groups_raw, list) or not groups_raw:
         return None
 
-    accounts_tuples: list[tuple[int, dict]] = []
+    win_entries: list[tuple[int, str, int, dict]] = []
     for grp in groups_raw:
         if not isinstance(grp, dict):
             continue
@@ -314,10 +341,7 @@ def parse_json_usage_to_accounts(
         if not raw_group or not isinstance(buckets, list) or not buckets:
             continue
 
-        g_slug, g_label, g_order = GROUP_SPEC.get(
-            raw_group.lower(), (slugify(raw_group), raw_group, 99)
-        )
-        win_tuples: list[tuple[int, dict]] = []
+        g_slug, g_label, g_order = normalize_group(raw_group)
         for b in buckets:
             if not isinstance(b, dict):
                 continue
@@ -326,25 +350,15 @@ def parse_json_usage_to_accounts(
                 continue
             rem_pct = frac * 100.0
             raw_win = str(b.get("window") or b.get("name") or "other")
-            win_tuples.append(
-                format_window_obj(g_slug, raw_win, rem_pct, b.get("reset_time"), lang, plain_labels)
+            w_order, window_obj = format_window_obj(
+                g_slug, g_label, raw_win, rem_pct, b.get("reset_time"), lang, plain_labels
             )
-        if not win_tuples:
-            continue
-        win_tuples.sort(key=lambda item: (item[0], item[1]["id"]))
-        acct: dict = {
-            "id": f"antigravity-{g_slug}",
-            "label": g_label,
-            "windows": [w for _, w in win_tuples],
-        }
-        if instance_id:
-            acct["providerInstanceId"] = instance_id
-        accounts_tuples.append((g_order, acct))
+            win_entries.append((g_order, g_slug, w_order, window_obj))
 
-    if not accounts_tuples:
+    if not win_entries:
         return None
-    accounts_tuples.sort(key=lambda item: (item[0], item[1]["id"]))
-    return [a for _, a in accounts_tuples]
+    win_entries.sort(key=lambda item: (item[0], item[1], item[2], item[3]["id"]))
+    return _build_flat_account([item[3] for item in win_entries], instance_id)
 
 
 def parse_text_usage_to_accounts(
@@ -352,7 +366,7 @@ def parse_text_usage_to_accounts(
 ) -> list[dict]:
     if not isinstance(stdout, str):
         return []
-    groups_map: dict[str, dict] = {}
+    win_entries: list[tuple[int, str, int, dict]] = []
     for line in stdout.splitlines():
         line = line.strip()
         if not line or line.lower().startswith("quota"):
@@ -381,34 +395,14 @@ def parse_text_usage_to_accounts(
             remaining_pct = parsed_pct
             raw_reset = m.group("reset").strip()
 
-        g_slug, g_label, g_order = GROUP_SPEC.get(
-            raw_group.lower(), (slugify(raw_group), raw_group, 99)
-        )
+        g_slug, g_label, g_order = normalize_group(raw_group)
         w_order, window_obj = format_window_obj(
-            g_slug, raw_window, remaining_pct, raw_reset, lang, plain_labels
+            g_slug, g_label, raw_window, remaining_pct, raw_reset, lang, plain_labels
         )
+        win_entries.append((g_order, g_slug, w_order, window_obj))
 
-        if g_slug not in groups_map:
-            groups_map[g_slug] = {
-                "order": g_order,
-                "id": f"antigravity-{g_slug}",
-                "label": g_label,
-                "windows": [],
-            }
-        groups_map[g_slug]["windows"].append((w_order, window_obj))
-
-    accounts: list[dict] = []
-    for g in sorted(groups_map.values(), key=lambda item: (item["order"], item["id"])):
-        windows = [w for _, w in sorted(g["windows"], key=lambda item: (item[0], item[1]["id"]))]
-        acct: dict = {
-            "id": g["id"],
-            "label": g["label"],
-            "windows": windows,
-        }
-        if instance_id:
-            acct["providerInstanceId"] = instance_id
-        accounts.append(acct)
-    return accounts
+    win_entries.sort(key=lambda item: (item[0], item[1], item[2], item[3]["id"]))
+    return _build_flat_account([item[3] for item in win_entries], instance_id)
 
 
 ERROR_MESSAGES = {
@@ -455,6 +449,7 @@ class UsageCache:
 
     def _config_key(self) -> dict:
         return {
+            "layout": "flat-v2",
             "instanceId": self.instance_id,
             "lang": self.lang,
             "plain": self.plain_labels,

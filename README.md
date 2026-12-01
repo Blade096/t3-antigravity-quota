@@ -134,7 +134,7 @@ node scripts/build-themes.mjs
 
 ### Caveat on Theme CSS
 
-Because T3 Code's public `Usage → Limits` HTTP card DOM does not currently expose a source-ID attribute, the theme CSS identifies the Antigravity section structurally (`section.space-y-3.rounded-xl.border.p-4` with 2 groups × 2 windows). If you have another HTTP quota source with the exact same 2×2 shape, or if Antigravity reports a 3rd model group / 3rd window, styling may apply broadly or fall back to plain text until T3 adds a stable hook. If a future T3 Code update changes those classes — or adds native pooled bars for `kind: "http"` sources — simply switch back to the stock T3 theme and keep running `agy-usage-http.py` as-is.
+Because T3 Code's public `Usage → Limits` HTTP card DOM does not currently expose a source-ID attribute, the theme CSS matches the flat single-account HTTP card structure (`section.space-y-3.rounded-xl.border.p-4` with 1 account and 2+ windows — cleanly supporting 4-window, 5-window `Gemini 4 Argon`, or any future Antigravity window count). Also, because T3 renders `82% left · resets in 3h 25m` and `100% left` in a single plain `<span>`, pure CSS cannot strip the leading percentage prefix or hide the pill exclusively on unused `100%` rows. If a future T3 Code update changes those classes — or adds native pooled bars for `kind: "http"` sources — simply switch back to the stock T3 theme and keep running `agy-usage-http.py` as-is.
 
 ## License
 
