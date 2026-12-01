@@ -17,7 +17,9 @@ Design highlights:
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
+import math
 import os
 import re
 import signal
@@ -35,16 +37,16 @@ APP_NAME = "agy-usage-http"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = int(os.environ.get("AGY_USAGE_HTTP_PORT", "18766"))
 DEFAULT_TTL_SECS = int(os.environ.get("AGY_USAGE_TTL_SECS", "300"))
+DEFAULT_MAX_STALE_SECS = int(os.environ.get("AGY_USAGE_MAX_STALE_SECS", "1800"))
+DEFAULT_COLD_WAIT_SECS = 8.0
 DEFAULT_INSTANCE_ID = os.environ.get("AGY_PROVIDER_INSTANCE_ID", "antigravity")
 DEFAULT_LANG = os.environ.get("AGY_USAGE_LANG", "en").lower()
 AUTH_TOKEN = os.environ.get("AGY_USAGE_TOKEN", "").strip()
 
 CACHE_DIR = Path.home() / ".cache"
-CACHE_FILE = CACHE_DIR / "agy-usage-http.json"
-PID_FILE = CACHE_DIR / "agy-usage-http.pid"
-LOG_FILE = CACHE_DIR / "agy-usage-http.log"
 
 UNSET_ENV_KEYS = (
+    "AGY_USAGE_TOKEN",
     "GEMINI_HOME",
     "ANTIGRAVITY_APP_DATA_DIR",
     "ANTIGRAVITY_LS_ADDRESS",
@@ -123,7 +125,7 @@ def log(msg: str) -> None:
 
 
 def parse_reset_iso(raw_reset: str | None) -> str | None:
-    if not raw_reset:
+    if not isinstance(raw_reset, str) or not raw_reset.strip():
         return None
     raw = raw_reset.strip()
     dt = None
@@ -145,25 +147,72 @@ def parse_reset_iso(raw_reset: str | None) -> str | None:
         if not m:
             return None
         dt_part, sec_part, tz_part = m.group(1), m.group(2) or "00", m.group(3)
-        naive = datetime.strptime(f"{dt_part}:{sec_part}", "%Y-%m-%d %H:%M:%S")
+        try:
+            naive = datetime.strptime(f"{dt_part}:{sec_part}", "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
         tz_upper = tz_part.upper()
         if tz_upper in TZ_OFFSETS:
             tzinfo = timezone(timedelta(hours=TZ_OFFSETS[tz_upper]))
         elif re.match(r"^[+-]\d{2}:?\d{2}$", tz_part):
             sign = 1 if tz_part[0] == "+" else -1
             digits = tz_part[1:].replace(":", "")
-            tzinfo = timezone(timedelta(hours=sign * int(digits[:2]), minutes=sign * int(digits[2:])))
+            tz_h, tz_m = int(digits[:2]), int(digits[2:])
+            if tz_h > 23 or tz_m > 59:
+                return None
+            tzinfo = timezone(timedelta(hours=sign * tz_h, minutes=sign * tz_m))
         else:
             tzinfo = timezone.utc
         dt = naive.replace(tzinfo=tzinfo)
 
     if dt.year <= 1970:
         return None
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, OverflowError):
+        return None
 
 
 def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_") or "other"
+
+
+def endpoint_files(host: str, port: int) -> tuple[Path, Path, Path]:
+    if host == DEFAULT_HOST and port == 18766:
+        stem = APP_NAME
+    else:
+        stem = f"{APP_NAME}-{slugify(host)}-{port}"
+    return (
+        CACHE_DIR / f"{stem}.json",
+        CACHE_DIR / f"{stem}.pid",
+        CACHE_DIR / f"{stem}.log",
+    )
+
+
+def _write_private_atomic(target: Path, content: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        tmp.replace(target)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def parse_finite_float(value: object) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return num if math.isfinite(num) else None
 
 
 def apply_pace_marker(bar: str, resets_at: str | None, window_mins: int | None) -> str:
@@ -244,15 +293,25 @@ def parse_json_usage_to_accounts(
     except json.JSONDecodeError:
         return None
 
-    groups_raw = ((doc.get("command") or {}).get("data") or {}).get("groups")
+    if not isinstance(doc, dict):
+        return None
+    cmd_obj = doc.get("command")
+    if not isinstance(cmd_obj, dict):
+        return None
+    data_obj = cmd_obj.get("data")
+    if not isinstance(data_obj, dict):
+        return None
+    groups_raw = data_obj.get("groups")
     if not isinstance(groups_raw, list) or not groups_raw:
         return None
 
     accounts_tuples: list[tuple[int, dict]] = []
     for grp in groups_raw:
+        if not isinstance(grp, dict):
+            continue
         raw_group = str(grp.get("name") or "").strip()
-        buckets = grp.get("buckets") or []
-        if not raw_group or not buckets:
+        buckets = grp.get("buckets")
+        if not raw_group or not isinstance(buckets, list) or not buckets:
             continue
 
         g_slug, g_label, g_order = GROUP_SPEC.get(
@@ -260,10 +319,12 @@ def parse_json_usage_to_accounts(
         )
         win_tuples: list[tuple[int, dict]] = []
         for b in buckets:
-            frac = b.get("remaining_fraction")
+            if not isinstance(b, dict):
+                continue
+            frac = parse_finite_float(b.get("remaining_fraction"))
             if frac is None:
                 continue
-            rem_pct = float(frac) * 100.0
+            rem_pct = frac * 100.0
             raw_win = str(b.get("window") or b.get("name") or "other")
             win_tuples.append(
                 format_window_obj(g_slug, raw_win, rem_pct, b.get("reset_time"), lang, plain_labels)
@@ -289,6 +350,8 @@ def parse_json_usage_to_accounts(
 def parse_text_usage_to_accounts(
     stdout: str, instance_id: str, lang: str, plain_labels: bool
 ) -> list[dict]:
+    if not isinstance(stdout, str):
+        return []
     groups_map: dict[str, dict] = {}
     for line in stdout.splitlines():
         line = line.strip()
@@ -301,19 +364,21 @@ def parse_text_usage_to_accounts(
         if "\t" in line:
             parts = [p.strip() for p in line.split("\t") if p.strip()]
             if len(parts) >= 4 and parts[2].endswith("%"):
-                try:
-                    remaining_pct = float(parts[2].rstrip("%"))
+                parsed_pct = parse_finite_float(parts[2].rstrip("%"))
+                if parsed_pct is not None:
+                    remaining_pct = parsed_pct
                     raw_group, raw_window, raw_reset = parts[0], parts[1], parts[3]
-                except ValueError:
-                    remaining_pct = None
 
         if remaining_pct is None:
             m = QUOTA_LINE_RE.match(line)
             if not m:
                 continue
+            parsed_pct = parse_finite_float(m.group("pct"))
+            if parsed_pct is None:
+                continue
             raw_group = m.group("group").strip()
             raw_window = m.group("window").strip()
-            remaining_pct = float(m.group("pct"))
+            remaining_pct = parsed_pct
             raw_reset = m.group("reset").strip()
 
         g_slug, g_label, g_order = GROUP_SPEC.get(
@@ -346,6 +411,17 @@ def parse_text_usage_to_accounts(
     return accounts
 
 
+ERROR_MESSAGES = {
+    "warming_up": "Quota cache warming up; retry shortly.",
+    "cli_not_found": "agy CLI executable not found on server.",
+    "cli_timeout": "agy CLI timed out while querying usage.",
+    "cli_failed": "agy CLI exited with an error; check bridge log.",
+    "parse_failed": "Unable to parse agy /usage output; check bridge log.",
+    "refresh_error": "Quota refresh failed; check bridge log.",
+    "stale_expired": "Cached quota snapshot expired and refresh is failing; check bridge log.",
+}
+
+
 class UsageCache:
     def __init__(
         self,
@@ -354,73 +430,168 @@ class UsageCache:
         lang: str,
         plain_labels: bool,
         agy_bin: str,
+        cache_file: Path,
+        max_stale_secs: int = DEFAULT_MAX_STALE_SECS,
     ) -> None:
         self.ttl_secs = max(30, ttl_secs)
+        self.max_stale_secs = max(self.ttl_secs, max_stale_secs)
         self.instance_id = instance_id
         self.lang = lang
         self.plain_labels = plain_labels
         self.agy_bin = agy_bin
+        self.cache_file = cache_file
         self._lock = threading.Lock()
         self._refreshing = False
+        self._closing = False
+        self._active_proc: subprocess.Popen[str] | None = None
         self._refresh_done = threading.Event()
         self._refresh_done.set()
         self._payload: dict | None = None
         self._fetched_at: float = 0.0
-        self._last_error: str | None = None
+        self._backoff_secs: int = 0
+        self._next_retry_at: float = 0.0
+        self._last_error_code: str | None = None
         self._load_disk_cache()
+
+    def _config_key(self) -> dict:
+        return {
+            "instanceId": self.instance_id,
+            "lang": self.lang,
+            "plain": self.plain_labels,
+            "agyBin": self.agy_bin,
+        }
 
     def _build_payload(self, accounts: list[dict]) -> dict:
         return {"version": 1, "accounts": accounts}
 
     def _load_disk_cache(self) -> None:
         try:
-            if not CACHE_FILE.exists():
+            if not self.cache_file.exists():
                 return
-            data = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+            data = json.loads(self.cache_file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return
+            if data.get("config") != self._config_key():
+                log(f"Ignoring disk cache {self.cache_file} (config changed)")
+                return
             payload = data.get("payload")
-            fetched_at = float(data.get("fetchedAt", 0.0))
-            if isinstance(payload, dict) and payload.get("version") == 1 and payload.get("accounts"):
+            fetched_at = parse_finite_float(data.get("fetchedAt"))
+            age = (time.time() - fetched_at) if fetched_at is not None else None
+            if (
+                age is not None
+                and 0.0 <= age < self.max_stale_secs
+                and isinstance(payload, dict)
+                and payload.get("version") == 1
+                and payload.get("accounts")
+            ):
                 self._payload = payload
                 self._fetched_at = fetched_at
-                log(f"Loaded warm cache from {CACHE_FILE}")
+                log(f"Loaded warm cache from {self.cache_file}")
         except Exception as exc:
             log(f"Ignore unreadable cache file: {exc}")
 
     def _save_disk_cache(self, payload: dict, fetched_at: float) -> None:
         try:
-            CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            tmp = CACHE_FILE.with_suffix(".tmp")
-            tmp.write_text(
-                json.dumps({"fetchedAt": fetched_at, "payload": payload}, ensure_ascii=False, indent=2),
-                encoding="utf-8",
+            _write_private_atomic(
+                self.cache_file,
+                json.dumps(
+                    {
+                        "fetchedAt": fetched_at,
+                        "config": self._config_key(),
+                        "payload": payload,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
             )
-            tmp.replace(CACHE_FILE)
         except Exception as exc:
             log(f"Failed writing cache file: {exc}")
+
+    def _record_failure_locked(self, code: str) -> int:
+        next_backoff = 30 if self._backoff_secs <= 0 else self._backoff_secs * 2
+        self._backoff_secs = min(self.ttl_secs, next_backoff)
+        self._next_retry_at = time.time() + self._backoff_secs
+        self._last_error_code = code
+        return self._backoff_secs
+
+    @staticmethod
+    def _terminate_proc_tree(proc: subprocess.Popen[str], force: bool = False) -> None:
+        if os.name != "nt":
+            sig = signal.SIGKILL if force else signal.SIGTERM
+            try:
+                os.killpg(proc.pid, sig)
+                return
+            except ProcessLookupError:
+                return
+            except Exception:
+                pass
+        if proc.poll() is not None:
+            return
+        try:
+            if force:
+                proc.kill()
+            else:
+                proc.terminate()
+        except Exception:
+            pass
 
     def _run_refresh(self) -> None:
         clean_env = {k: v for k, v in os.environ.items() if k not in UNSET_ENV_KEYS}
         t0 = time.time()
+        proc: subprocess.Popen[str] | None = None
         try:
-            proc = subprocess.run(
-                [self.agy_bin, "--print", "/usage", "--output-format", "json", "--log-file", os.devnull],
-                env=clean_env,
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
+            with self._lock:
+                if self._closing:
+                    return
+                popen_kwargs: dict = {
+                    "env": clean_env,
+                    "stdin": subprocess.DEVNULL,
+                    "stdout": subprocess.PIPE,
+                    "stderr": subprocess.PIPE,
+                    "text": True,
+                }
+                if os.name != "nt":
+                    popen_kwargs["start_new_session"] = True
+                proc = subprocess.Popen(
+                    [self.agy_bin, "--print", "/usage", "--output-format", "json", "--log-file", os.devnull],
+                    **popen_kwargs,
+                )
+                self._active_proc = proc
+
+            try:
+                stdout, _stderr = proc.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                self._terminate_proc_tree(proc, force=True)
+                try:
+                    proc.communicate(timeout=2.0)
+                except Exception:
+                    pass
+                with self._lock:
+                    backoff = self._record_failure_locked("cli_timeout")
+                log(
+                    f"agy refresh timed out after 60s (code=cli_timeout, retry backoff {backoff}s); "
+                    "run `agy --print /usage --output-format json` locally to inspect"
+                )
+                return
+
+            with self._lock:
+                if self._closing:
+                    return
+
             accounts = None
-            if proc.returncode == 0 and proc.stdout:
+            if proc.returncode == 0 and stdout:
                 accounts = parse_json_usage_to_accounts(
-                    proc.stdout, self.instance_id, self.lang, self.plain_labels
+                    stdout, self.instance_id, self.lang, self.plain_labels
                 )
                 if not accounts:
-                    # Fallback if CLI returned text or response string inside JSON
+                    # Fallback if CLI returned text or response string inside JSON object
+                    resp_text = stdout
                     try:
-                        resp_text = json.loads(proc.stdout).get("response", "")
+                        parsed_doc = json.loads(stdout)
+                        if isinstance(parsed_doc, dict) and isinstance(parsed_doc.get("response"), str):
+                            resp_text = parsed_doc["response"]
                     except Exception:
-                        resp_text = proc.stdout
+                        pass
                     accounts = parse_text_usage_to_accounts(
                         resp_text, self.instance_id, self.lang, self.plain_labels
                     )
@@ -431,67 +602,156 @@ class UsageCache:
                 with self._lock:
                     self._payload = payload
                     self._fetched_at = now
-                    self._last_error = None
+                    self._backoff_secs = 0
+                    self._next_retry_at = 0.0
+                    self._last_error_code = None
                 self._save_disk_cache(payload, now)
                 total_windows = sum(len(a["windows"]) for a in accounts)
                 log(f"Refreshed agy quota ({len(accounts)} groups, {total_windows} windows) in {now - t0:.1f}s")
             else:
-                err = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+                code = "cli_failed" if proc.returncode != 0 else "parse_failed"
                 with self._lock:
-                    self._last_error = err or f"agy exited with {proc.returncode}"
-                log(f"agy refresh failed: {self._last_error}")
+                    backoff = self._record_failure_locked(code)
+                log(
+                    f"agy refresh failed (code={code}, rc={proc.returncode}, retry backoff {backoff}s); "
+                    "run `agy --print /usage --output-format json` locally to inspect"
+                )
+        except FileNotFoundError:
+            with self._lock:
+                backoff = self._record_failure_locked("cli_not_found")
+            log(
+                f"agy binary not found (code=cli_not_found, retry backoff {backoff}s); "
+                "check PATH or pass --agy-bin"
+            )
         except Exception as exc:
             with self._lock:
-                self._last_error = str(exc)
-            log(f"agy refresh exception: {exc}")
+                backoff = self._record_failure_locked("refresh_error")
+            log(
+                f"agy refresh exception (code=refresh_error, type={type(exc).__name__}, retry backoff {backoff}s); "
+                "run `agy --print /usage --output-format json` locally to inspect"
+            )
         finally:
             with self._lock:
+                if self._active_proc is proc:
+                    self._active_proc = None
                 self._refreshing = False
                 self._refresh_done.set()
 
-    def trigger_refresh_async(self) -> threading.Event:
-        with self._lock:
-            if not self._refreshing:
-                self._refreshing = True
-                self._refresh_done.clear()
+    def _spawn_refresh_locked(self) -> threading.Event | None:
+        if self._closing:
+            return None
+        if not self._refreshing:
+            self._refreshing = True
+            self._refresh_done.clear()
+            try:
                 threading.Thread(target=self._run_refresh, daemon=True).start()
-            return self._refresh_done
+            except Exception as exc:
+                self._refreshing = False
+                self._refresh_done.set()
+                self._record_failure_locked("refresh_error")
+                log(f"Failed starting refresh thread: {type(exc).__name__}")
+                return None
+        return self._refresh_done
 
-    def get_snapshot(
-        self, force_refresh: bool = False, cold_wait_secs: float = 12.0
-    ) -> tuple[dict | None, dict]:
+    def trigger_refresh_async(self) -> threading.Event | None:
+        with self._lock:
+            return self._spawn_refresh_locked()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closing = True
+            proc = self._active_proc
+        if proc is not None:
+            self._terminate_proc_tree(proc, force=False)
+            try:
+                proc.wait(timeout=2.0)
+            except Exception:
+                self._terminate_proc_tree(proc, force=True)
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+            else:
+                # Reap any process-group descendants that survived after leader exited
+                self._terminate_proc_tree(proc, force=True)
+
+    def get_health(self) -> dict:
         now = time.time()
         with self._lock:
             has_cache = self._payload is not None
-            age = now - self._fetched_at if has_cache else None
-            stale = (not has_cache) or (age is not None and age >= self.ttl_secs)
-
-        if force_refresh or stale:
-            evt = self.trigger_refresh_async()
-            if not has_cache or force_refresh:
-                evt.wait(timeout=cold_wait_secs)
-
-        with self._lock:
-            meta = {
-                "cached": self._payload is not None,
+            age = round(now - self._fetched_at, 1) if has_cache else None
+            expired = has_cache and (now - self._fetched_at) >= self.max_stale_secs
+            return {
+                "cached": has_cache and not expired,
                 "refreshing": self._refreshing,
-                "ageSeconds": round(time.time() - self._fetched_at, 1) if self._payload else None,
+                "ageSeconds": age,
                 "ttlSeconds": self.ttl_secs,
-                "lastError": self._last_error,
+                "maxStaleSeconds": self.max_stale_secs,
+                "errorCode": self._last_error_code,
             }
-            return self._payload, meta
+
+    def get_snapshot(
+        self, force_refresh: bool = False, cold_wait_secs: float = DEFAULT_COLD_WAIT_SECS
+    ) -> tuple[dict | None, dict]:
+        now = time.time()
+        wait_evt: threading.Event | None = None
+        should_wait = False
+        with self._lock:
+            has_cache = self._payload is not None
+            age = (now - self._fetched_at) if has_cache else None
+            expired = has_cache and age is not None and age >= self.max_stale_secs
+            stale = (not has_cache) or (age is not None and age >= self.ttl_secs)
+            can_retry = force_refresh or (now >= self._next_retry_at)
+            if (force_refresh or stale) and can_retry:
+                wait_evt = self._spawn_refresh_locked()
+                should_wait = (not has_cache) or expired or force_refresh
+            elif self._refreshing and ((not has_cache) or expired):
+                wait_evt = self._refresh_done
+                should_wait = True
+
+        if should_wait and wait_evt is not None and cold_wait_secs > 0:
+            wait_evt.wait(timeout=cold_wait_secs)
+
+        now2 = time.time()
+        with self._lock:
+            has_cache = self._payload is not None
+            age = (now2 - self._fetched_at) if has_cache else None
+            expired = has_cache and age is not None and age >= self.max_stale_secs
+            payload = self._payload if (has_cache and not expired) else None
+            retry_after = 5 if self._refreshing else max(5, int(math.ceil(self._next_retry_at - now2)))
+            if payload is None:
+                if self._refreshing:
+                    error_code = "warming_up"
+                elif expired:
+                    error_code = "stale_expired"
+                else:
+                    error_code = self._last_error_code or "warming_up"
+            else:
+                error_code = None
+            meta = {
+                "cached": payload is not None,
+                "refreshing": self._refreshing,
+                "ageSeconds": round(age, 1) if age is not None else None,
+                "ttlSeconds": self.ttl_secs,
+                "errorCode": error_code,
+                "retryAfter": retry_after,
+            }
+            return payload, meta
 
 
-def make_handler(cache: UsageCache):
+def make_handler(cache: UsageCache, server_pid: int):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args) -> None:
             return
 
-        def _send_json(self, payload: dict, status: int = 200) -> None:
+        def _send_json(self, payload: dict, status: int = 200, extra_headers: dict[str, str] | None = None) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -499,13 +759,15 @@ def make_handler(cache: UsageCache):
         def _check_auth(self) -> bool:
             if not AUTH_TOKEN:
                 return True
-            return self.headers.get("Authorization", "") == f"Bearer {AUTH_TOKEN}"
+            expected = f"Bearer {AUTH_TOKEN}".encode("utf-8")
+            provided = self.headers.get("Authorization", "").encode("utf-8", errors="replace")
+            return hmac.compare_digest(provided, expected)
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path == "/health":
-                _, meta = cache.get_snapshot(force_refresh=False, cold_wait_secs=0.0)
-                self._send_json({"ok": True, "app": APP_NAME, **meta})
+                meta = cache.get_health()
+                self._send_json({"ok": True, "app": APP_NAME, "pid": server_pid, **meta})
                 return
 
             if parsed.path in ("/", "/usage", "/v1/usage"):
@@ -514,11 +776,13 @@ def make_handler(cache: UsageCache):
                     return
                 qs = urllib.parse.parse_qs(parsed.query)
                 force = qs.get("refresh", ["0"])[0] in ("1", "true", "yes")
-                payload, meta = cache.get_snapshot(force_refresh=force, cold_wait_secs=12.0)
+                payload, meta = cache.get_snapshot(force_refresh=force, cold_wait_secs=DEFAULT_COLD_WAIT_SECS)
                 if payload is None:
+                    code = meta.get("errorCode") or "warming_up"
                     self._send_json(
-                        {"error": meta.get("lastError") or "Quota cache warming up, retry shortly."},
+                        {"error": ERROR_MESSAGES.get(code, ERROR_MESSAGES["refresh_error"]), "code": code},
                         status=503,
+                        extra_headers={"Retry-After": str(meta.get("retryAfter", 5))},
                     )
                     return
                 self._send_json(payload, status=200)
@@ -537,30 +801,84 @@ def check_health(host: str, port: int) -> dict | None:
     try:
         with urllib.request.urlopen(f"http://{host}:{port}/health", timeout=1.5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            if data.get("ok") and data.get("app") == APP_NAME:
+            if isinstance(data, dict) and data.get("ok") and data.get("app") == APP_NAME:
                 return data
     except Exception:
         return None
     return None
 
 
+def _read_pid_record(pid_file: Path) -> int | None:
+    raw = pid_file.read_text(encoding="utf-8").strip()
+    if not raw:
+        return None
+    if raw.startswith("{"):
+        data = json.loads(raw)
+        pid = data.get("pid") if isinstance(data, dict) else None
+        return int(pid) if isinstance(pid, int) and not isinstance(pid, bool) else None
+    return int(raw)
+
+
+def _is_pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # On Linux containers without an init reaper, exited daemons linger in Z (zombie) state
+    proc_status = Path(f"/proc/{pid}/status")
+    if proc_status.exists():
+        try:
+            for line in proc_status.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("State:") and "\tZ" in line:
+                    return False
+        except Exception:
+            pass
+    return True
+
+
+def _is_bridge_process(pid: int, host: str, port: int) -> bool:
+    health = check_health(host, port)
+    if health is not None:
+        return health.get("pid") == pid
+    proc_cmdline = Path(f"/proc/{pid}/cmdline")
+    if proc_cmdline.exists():
+        try:
+            parts = [p for p in proc_cmdline.read_bytes().decode("utf-8", errors="ignore").split("\x00") if p]
+            joined = " ".join(parts)
+            has_script = APP_NAME in joined or "agy-usage-http" in joined
+            has_serve = "serve" in parts
+            has_port = str(port) in parts or (port == 18766 and "--port" not in parts)
+            return has_script and has_serve and has_port
+        except Exception:
+            return False
+    return False
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
+    cache_file, pid_file, _ = endpoint_files(args.host, args.port)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
     cache = UsageCache(
         ttl_secs=args.ttl,
         instance_id=args.instance_id,
         lang=args.lang,
         plain_labels=args.plain,
         agy_bin=args.agy_bin,
+        cache_file=cache_file,
+        max_stale_secs=args.max_stale,
+    )
+    server = ReusableThreadingHTTPServer((args.host, args.port), make_handler(cache, os.getpid()))
+    _write_private_atomic(
+        pid_file,
+        json.dumps({"pid": os.getpid(), "host": args.host, "port": args.port, "app": APP_NAME}),
     )
     if args.warm:
         cache.trigger_refresh_async()
 
-    server = ReusableThreadingHTTPServer((args.host, args.port), make_handler(cache))
     log(
         f"Listening on http://{args.host}:{args.port}/usage "
-        f"(ttl={args.ttl}s, lang={args.lang}, instance={args.instance_id})"
+        f"(ttl={args.ttl}s, max_stale={cache.max_stale_secs}s, lang={args.lang}, instance={args.instance_id})"
     )
 
     def handle_term(_signum, _frame) -> None:
@@ -573,21 +891,29 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        cache.close()
         server.server_close()
         try:
-            if PID_FILE.exists() and PID_FILE.read_text(encoding="utf-8").strip() == str(os.getpid()):
-                PID_FILE.unlink()
+            if pid_file.exists() and _read_pid_record(pid_file) == os.getpid():
+                pid_file.unlink()
         except Exception:
             pass
     return 0
 
 
 def cmd_start(args: argparse.Namespace) -> int:
+    if os.name == "nt":
+        print(
+            "Background daemon management (start/stop/restart) is POSIX-only (macOS/Linux). "
+            "On Windows, run `python agy-usage-http.py serve` directly.",
+            file=sys.stderr,
+        )
+        return 1
     if check_health(args.host, args.port):
         print(f"Already running: http://{args.host}:{args.port}/usage")
         return 0
+    _, _, log_file = endpoint_files(args.host, args.port)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    log_f = open(LOG_FILE, "a", encoding="utf-8")
     cmd = [
         sys.executable,
         os.path.abspath(__file__),
@@ -598,6 +924,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         str(args.port),
         "--ttl",
         str(args.ttl),
+        "--max-stale",
+        str(args.max_stale),
         "--instance-id",
         args.instance_id,
         "--lang",
@@ -608,40 +936,68 @@ def cmd_start(args: argparse.Namespace) -> int:
     ]
     if args.plain:
         cmd.append("--plain")
-    subprocess.Popen(
-        cmd,
-        stdin=subprocess.DEVNULL,
-        stdout=log_f,
-        stderr=log_f,
-        start_new_session=True,
-        close_fds=True,
-    )
+    with open(log_file, "a", encoding="utf-8") as log_f:
+        subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log_f,
+            stderr=log_f,
+            start_new_session=True,
+            close_fds=True,
+        )
     for _ in range(30):
         if check_health(args.host, args.port):
             print(f"Started in background: http://{args.host}:{args.port}/usage")
             return 0
         time.sleep(0.1)
-    print(f"Failed to start. Check log: {LOG_FILE}", file=sys.stderr)
+    print(f"Failed to start. Check log: {log_file}", file=sys.stderr)
     return 1
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
-    if not PID_FILE.exists():
+    if os.name == "nt":
+        print(
+            "Background daemon management (start/stop/restart) is POSIX-only (macOS/Linux). "
+            "Stop your foreground `serve` process with Ctrl+C.",
+            file=sys.stderr,
+        )
+        return 1
+    _, pid_file, _ = endpoint_files(args.host, args.port)
+    if not pid_file.exists():
         print("No PID file found (service may not be running).")
         return 0
+    pid: int | None = None
     try:
-        pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+        pid = _read_pid_record(pid_file)
+        if pid is None:
+            pid_file.unlink(missing_ok=True)
+            print("Cleaned invalid PID file.")
+            return 0
+        if not _is_pid_alive(pid):
+            if _read_pid_record(pid_file) == pid:
+                pid_file.unlink(missing_ok=True)
+            print("Process already exited; cleaned stale PID file.")
+            return 0
+        if not _is_bridge_process(pid, args.host, args.port):
+            print(
+                f"Refusing to kill PID {pid}: does not match running {APP_NAME} on {args.host}:{args.port}. "
+                f"Remove stale {pid_file} if needed.",
+                file=sys.stderr,
+            )
+            return 1
         os.kill(pid, signal.SIGTERM)
-        for _ in range(30):
-            try:
-                os.kill(pid, 0)
-                time.sleep(0.1)
-            except ProcessLookupError:
-                break
-        print(f"Stopped (PID {pid}).")
-        return 0
+        for _ in range(50):
+            if not _is_pid_alive(pid):
+                if pid_file.exists() and _read_pid_record(pid_file) == pid:
+                    pid_file.unlink(missing_ok=True)
+                print(f"Stopped (PID {pid}).")
+                return 0
+            time.sleep(0.1)
+        print(f"Timed out waiting for PID {pid} to exit.", file=sys.stderr)
+        return 1
     except ProcessLookupError:
-        PID_FILE.unlink(missing_ok=True)
+        if pid is not None and pid_file.exists() and _read_pid_record(pid_file) == pid:
+            pid_file.unlink(missing_ok=True)
         print("Process already exited; cleaned stale PID file.")
         return 0
     except Exception as exc:
@@ -670,12 +1026,26 @@ def main() -> int:
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--ttl", type=int, default=DEFAULT_TTL_SECS, help="Cache cooldown in seconds (default: 300)")
+    parser.add_argument(
+        "--max-stale",
+        type=int,
+        default=DEFAULT_MAX_STALE_SECS,
+        help="Maximum stale snapshot age in seconds before returning 503 (default: 1800)",
+    )
     parser.add_argument("--instance-id", default=DEFAULT_INSTANCE_ID, help="T3 providerInstanceId (default: antigravity)")
     parser.add_argument("--lang", choices=["en", "zh"], default=DEFAULT_LANG, help="Window label language (default: en)")
     parser.add_argument("--plain", action="store_true", help="Plain labels without Unicode meter blocks")
     parser.add_argument("--agy-bin", default="agy", help="Path to agy executable (default: agy)")
     parser.add_argument("--warm", action="store_true", help="Warm cache once on startup")
     args = parser.parse_args()
+
+    effective_ttl = max(30, args.ttl)
+    if args.action in ("serve", "start", "restart") and args.max_stale < effective_ttl:
+        print(
+            f"Error: --max-stale ({args.max_stale}s) must be >= effective --ttl ({effective_ttl}s).",
+            file=sys.stderr,
+        )
+        return 2
 
     if args.action == "serve":
         return cmd_serve(args)
@@ -684,7 +1054,9 @@ def main() -> int:
     if args.action == "stop":
         return cmd_stop(args)
     if args.action == "restart":
-        cmd_stop(args)
+        rc = cmd_stop(args)
+        if rc != 0:
+            return rc
         return cmd_start(args)
     return cmd_status(args)
 

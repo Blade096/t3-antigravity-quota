@@ -316,7 +316,12 @@ function buildWoffFont({ familyName, barX0, barX1, barY0, barY1, radius, stripeW
   ]);
 
   const l0Cov = Buffer.concat([u16(1), u16(2), u16(2), u16(3)]);
-  const lookup0 = Buffer.concat([u16(1), u16(0), u16(1), u16(8), u16(2), u16(8), u16(2), u16(1), u16(1), l0Cov]);
+  const l0Subs = [1, 1];
+  const l0CovOffset = 6 + l0Subs.length * 2; // SingleSubstFormat2: format(2) + covOff(2) + count(2) + subs(2*N)
+  const lookup0 = Buffer.concat([
+    u16(1), u16(0), u16(1), u16(8),
+    u16(2), u16(l0CovOffset), u16(l0Subs.length), ...l0Subs.map(u16), l0Cov,
+  ]);
 
   const buildLigSet = (ligs) => {
     // OpenType spec: longer ligatures first so 11-char pace bars match before 10-char bars
@@ -373,9 +378,11 @@ function buildWoffFont({ familyName, barX0, barX1, barY0, barY1, radius, stripeW
   while (searchRange * 2 <= numT * 16) { searchRange *= 2; entrySelector++; }
   const sfntHdr = Buffer.concat([u32(0x00010000), u16(numT), u16(searchRange), u16(entrySelector), u16(numT * 16 - searchRange)]);
   let sfntOff = 12 + numT * 16;
-  const dirEntries = [], paddedData = [];
+  const dirEntries = [], paddedData = [], tableChecksums = [];
   for (const [tag, data] of rawTables) {
-    dirEntries.push(Buffer.concat([tagBuf(tag), u32(checksum(data)), u32(sfntOff), u32(data.length)]));
+    const csum = checksum(data);
+    tableChecksums.push(csum);
+    dirEntries.push(Buffer.concat([tagBuf(tag), u32(csum), u32(sfntOff), u32(data.length)]));
     const p = pad4(data); paddedData.push(p); sfntOff += p.length;
   }
   const fullSfnt = Buffer.concat([sfntHdr, ...dirEntries, ...paddedData]);
@@ -383,11 +390,13 @@ function buildWoffFont({ familyName, barX0, barX1, barY0, barY1, radius, stripeW
 
   const woffDir = [], woffBlocks = [];
   let woffOff = 44 + numT * 20;
-  for (const [tag, data] of rawTables) {
+  for (let i = 0; i < rawTables.length; i++) {
+    const [tag, data] = rawTables[i];
     const comp = zlib.deflateSync(data, { level: 9 });
     const payload = comp.length < data.length ? comp : data;
     const padded = pad4(payload);
-    woffDir.push(Buffer.concat([tagBuf(tag), u32(woffOff), u32(payload.length), u32(data.length), u32(checksum(data))]));
+    // Reuse SFNT directory checksum (for `head`, calculated with checkSumAdjustment = 0 per WOFF/OT spec)
+    woffDir.push(Buffer.concat([tagBuf(tag), u32(woffOff), u32(payload.length), u32(data.length), u32(tableChecksums[i])]));
     woffBlocks.push(padded);
     woffOff += padded.length;
   }
@@ -553,15 +562,21 @@ ${CARD_SEL} > h2::before {
   }
   ${ROW_SEL} {
     position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    justify-items: start;
     height: 94px;
     min-height: 94px;
-    padding: 16px;
+    --t3-agv-quota-row-padding: 16px;
+    padding: var(--t3-agv-quota-row-padding);
     border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
     border-radius: 8px;
-    align-items: center;
     overflow: hidden;
   }
   ${ROW_SEL} > span:first-child {
+    grid-area: 1 / 1;
+    align-self: first baseline;
     display: block;
     white-space: pre;
     font-family: "T3 Antigravity Pooled Med", var(--font-sans, system-ui);
@@ -591,9 +606,11 @@ ${CARD_SEL} > h2::before {
     color: var(--muted-foreground);
   }
   ${ROW_SEL} > span:last-child {
-    position: absolute;
+    grid-area: 1 / 1;
+    align-self: first baseline;
+    position: relative;
     inset-inline-start: 691px;
-    transform: translateX(-100%);
+    transform: translate(calc(-100% - var(--t3-agv-quota-row-padding)), 13px);
     max-width: 440px;
     overflow: hidden;
     text-overflow: ellipsis;

@@ -16,8 +16,8 @@ T3 Code supports custom **HTTP quota sources** (`Settings → Providers → Usag
    agy --print /usage --output-format json --log-file /dev/null
    ```
    - **Zero token extraction / no private endpoints**: never reads OAuth tokens, keyrings, or internal Google URLs.
-   - **Zero idle polling**: only runs `agy` on demand when T3 requests `/usage` and the cache is older than `--ttl` (default **300s / 5 min**).
-   - **Stale-while-revalidate**: serves the cached snapshot in `<2ms` and refreshes asynchronously in the background so T3 never hits HTTP timeouts.
+   - **Strict cooldown & no internal polling timer**: `agy-usage-http.py` has no background polling loop of its own. `start` warms the cache once on launch; thereafter it only invokes `agy` when `/usage` is requested (by T3 Limits, startup/config reload, or T3 background activity) and the snapshot is older than `--ttl` (default **300s / 5 min**), with exponential backoff on consecutive failures. *(Do not save `?refresh=1` in your T3 source URL — that query flag is for manual one-off refreshes only and intentionally bypasses both TTL and failure backoff.)*
+   - **Stale-while-revalidate with timeout & expiry bounds**: serves warm cached snapshots in `<2ms` while refreshing asynchronously, caps cold-request waits at **8s** (below T3's 10s HTTP timeout, returning `503` + `Retry-After` if still warming up), and stops serving snapshots older than `--max-stale` (default **1800s / 30 min**) if refreshes keep failing.
 2. **Optional T3 Theme (`themes/t3-default-antigravity-{en,zh}.json`)** — Because T3's HTTP quota source currently renders plain text rows, the theme embeds reproducible **OpenType `COLRv0/CPAL + GSUB` WOFF fonts** (`scripts/build-themes.mjs`) that fuse all 10 emoji meter squares (`🟩`/`🟨`/`🟥`/`⬜` + inline pace-slot marker `⬛`/`🟦`/`🟪`/`🟫`, all `Emoji_Presentation=Yes` in one HarfBuzz run across macOS, Windows, and Linux) into a single atomic COLRv0 progress bar matching T3's original Antigravity `#8c7bd1` look (135° spent-share hatching, vertical remaining-time pace marker, pixel-aligned `94px` cards across 4 responsive breakpoints `Med`/`Mid`/`Wide`/`XL`, and Light/Dark support).
 3. **Bonus `agyu.py`** — A pretty terminal box viewer for quick checks from any shell.
 
@@ -27,24 +27,33 @@ T3 Code supports custom **HTTP quota sources** (`Settings → Providers → Usag
 
 ## Quick Start (3 Steps)
 
-### 1. Sign in to the standalone `agy` CLI once
+### 1. Sign in to the standalone `agy` CLI (`>= 1.1.11`)
 
-Make sure `agy` works in your terminal (it uses your normal `~/.gemini/antigravity-cli` sign-in, separate from T3's isolated ACP profile):
+Make sure you have **`agy` CLI `>= 1.1.11`** installed and signed in on the **same machine where your target T3 Code server runs** (older `agy` versions treated `-p /usage` as a regular prompt). It uses your normal `~/.gemini/antigravity-cli` sign-in, separate from T3's isolated ACP profile:
 
 ```bash
+# macOS / Linux
 agy --print /usage --output-format json --log-file /dev/null
+
+# Windows PowerShell
+agy --print /usage --output-format json --log-file NUL
 ```
 
-If prompted to sign in, run `agy` interactively once and complete OAuth sign-in.
+Verify the JSON contains `command.data.groups` with `remaining_fraction` buckets and `usage.total_tokens: 0`. If prompted to sign in, run `agy` interactively once and complete OAuth sign-in.
+
+> **Multi-account note:** `--instance-id` only controls which T3 provider instance the HTTP source attaches to in UI; the quota numbers always come from whichever Google account is signed into the standalone `agy` CLI on that server.
 
 ### 2. Start the local HTTP bridge
 
-```bash
-# English labels (default)
-python3 agy-usage-http.py start
+Run the bridge on the **same host/environment as the T3 Code server** that will fetch the HTTP source (for remote/linked T3 environments, `127.0.0.1:18766` resolves to that remote environment's loopback):
 
-# Or Chinese labels (5小时 / 每周)
-python3 agy-usage-http.py start --lang zh
+```bash
+# macOS / Linux (POSIX background daemon; warms cache once on startup)
+python3 agy-usage-http.py start              # English labels (default)
+python3 agy-usage-http.py start --lang zh    # Chinese labels (5小时 / 每周)
+
+# Windows (run in foreground; start/stop/restart daemon commands are POSIX-only)
+python agy-usage-http.py serve --warm
 ```
 
 Verify it responds with `version: 1` JSON:
@@ -53,7 +62,7 @@ Verify it responds with `version: 1` JSON:
 curl -s http://127.0.0.1:18766/usage
 ```
 
-Manage the background process anytime:
+Manage the background process on macOS / Linux anytime:
 
 ```bash
 python3 agy-usage-http.py status
@@ -72,7 +81,7 @@ python3 agy-usage-http.py stop
    - [`themes/t3-default-antigravity-en.json`](themes/t3-default-antigravity-en.json) (English UI)
    - [`themes/t3-default-antigravity-zh.json`](themes/t3-default-antigravity-zh.json) (Chinese UI)
 
-   > Even **without** importing the custom theme, the HTTP source works out of the box and shows colored square progress bars (`🟩🟩🟩🟩🟩🟩🟩🟩🟩⬜`) inside T3's default card. Pass `--plain` if you prefer plain text labels without emoji blocks.
+   > Even **without** importing the custom theme, the HTTP source works out of the box and shows colored square progress bars (`🟩🟩🟩🟩🟩🟩🟩🟩🟩⬜`) inside T3's default card. Pass `--plain` if you prefer plain text labels without emoji blocks (**do not combine `--plain` with the custom pooled-bar theme**, as the theme expects meter-prefixed labels).
 
 ---
 
@@ -80,13 +89,14 @@ python3 agy-usage-http.py stop
 
 | Flag / Env Var | Default | Description |
 | --- | --- | --- |
-| `--port` / `AGY_USAGE_HTTP_PORT` | `18766` | Local loopback port (`127.0.0.1` only) |
+| `--port` / `AGY_USAGE_HTTP_PORT` | `18766` | HTTP port (binds `127.0.0.1` by default; non-default host/port uses separate PID/cache files) |
 | `--ttl` / `AGY_USAGE_TTL_SECS` | `300` | Minimum cooldown between `agy` refreshes (seconds) |
-| `--instance-id` / `AGY_PROVIDER_INSTANCE_ID` | `antigravity` | T3 `providerInstanceId` to bind the quota to |
+| `--max-stale` / `AGY_USAGE_MAX_STALE_SECS` | `1800` | Max age (seconds) to keep serving a cached snapshot when refreshes fail before returning `503` |
+| `--instance-id` / `AGY_PROVIDER_INSTANCE_ID` | `antigravity` | T3 `providerInstanceId` to attach the card to (does not switch `agy` login) |
 | `--lang` / `AGY_USAGE_LANG` | `en` | Window labels: `en` or `zh` |
-| `--plain` | `false` | Emit plain labels (`5-Hour`, `Weekly`) with no Unicode meter blocks |
+| `--plain` | `false` | Emit plain labels (`5-Hour`, `Weekly`) for stock-theme use only (not for custom theme) |
 | `--agy-bin` | `agy` | Custom path to the `agy` binary |
-| `AGY_USAGE_TOKEN` | *(empty)* | Optional Bearer token required on `Authorization` header |
+| `AGY_USAGE_TOKEN` | *(empty)* | Optional Bearer token required on `/usage` `Authorization` header |
 
 ---
 
@@ -116,7 +126,7 @@ python3 agyu.py --raw     # Raw JSON from agy
 
 ## Rebuilding / Auditing the Embedded Fonts
 
-The custom themes embed small (`~1.9 KB` each) COLRv0/CPAL + GSUB WOFF fonts so you don't need external font hosts. Every byte is reproducibly generated from source with zero npm dependencies:
+Each theme embeds 10 small COLRv0/CPAL + GSUB WOFF fonts (`~4.7–5.1 KB` each; `~87 KB` total theme JSON, well within T3's 256 KiB theme import limit) so you don't need external font hosts. Every byte is reproducibly generated from source with zero npm dependencies:
 
 ```bash
 node scripts/build-themes.mjs
@@ -124,7 +134,7 @@ node scripts/build-themes.mjs
 
 ### Caveat on Theme CSS
 
-The theme CSS targets the current T3 Code `Usage → Limits` HTTP card DOM classes (`section.space-y-3.rounded-xl.border.p-4`). If a future T3 Code update changes those classes — or adds native pooled bars for `kind: "http"` sources — simply switch back to the stock T3 theme and keep running `agy-usage-http.py` as-is.
+Because T3 Code's public `Usage → Limits` HTTP card DOM does not currently expose a source-ID attribute, the theme CSS identifies the Antigravity section structurally (`section.space-y-3.rounded-xl.border.p-4` with 2 groups × 2 windows). If you have another HTTP quota source with the exact same 2×2 shape, or if Antigravity reports a 3rd model group / 3rd window, styling may apply broadly or fall back to plain text until T3 adds a stable hook. If a future T3 Code update changes those classes — or adds native pooled bars for `kind: "http"` sources — simply switch back to the stock T3 theme and keep running `agy-usage-http.py` as-is.
 
 ## License
 

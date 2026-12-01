@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -15,6 +16,7 @@ import unicodedata
 from datetime import datetime, timezone
 
 UNSET_ENV_KEYS = (
+    "AGY_USAGE_TOKEN",
     "GEMINI_HOME",
     "ANTIGRAVITY_APP_DATA_DIR",
     "ANTIGRAVITY_LS_ADDRESS",
@@ -52,18 +54,22 @@ def pad_left(text: str, width: int) -> str:
     return (" " * max(0, width - display_width(text))) + text
 
 
-def format_reset(iso_str: str | None, lang: str) -> tuple[bool, str, str]:
-    if not iso_str:
+def format_reset(iso_str: object, lang: str) -> tuple[bool, str, str]:
+    if not isinstance(iso_str, str) or not iso_str.strip():
         return True, "", ""
+    raw = iso_str.strip()
     try:
-        dt = datetime.fromisoformat(iso_str[:-1] + "+00:00" if iso_str.endswith("Z") else iso_str)
-    except ValueError:
-        return False, iso_str, ""
-    if dt.year <= 1970:
+        dt = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if dt.year <= 1970:
+            return True, "", ""
+        local_dt = dt.astimezone()
+        utc_dt = dt.astimezone(timezone.utc)
+    except (ValueError, OverflowError, OSError):
         return True, "", ""
 
-    local_dt = dt.astimezone()
-    diff_sec = int((dt.astimezone(timezone.utc) - datetime.now(timezone.utc)).total_seconds())
+    diff_sec = int((utc_dt - datetime.now(timezone.utc)).total_seconds())
     if diff_sec <= 0:
         countdown = "即将重置" if lang == "zh" else "soon"
     else:
@@ -121,18 +127,37 @@ def run_agy_usage(agy_bin: str, show_spinner: bool, lang: str) -> tuple[int, str
 
 def parse_groups(stdout: str, lang: str) -> list[dict]:
     doc = json.loads(stdout)
-    raw_groups = ((doc.get("command") or {}).get("data") or {}).get("groups") or []
+    if not isinstance(doc, dict):
+        raise ValueError("unexpected JSON root (expected object)")
+    cmd_obj = doc.get("command")
+    data_obj = cmd_obj.get("data") if isinstance(cmd_obj, dict) else None
+    raw_groups = data_obj.get("groups") if isinstance(data_obj, dict) else None
+    if not isinstance(raw_groups, list):
+        return []
     w_map = WINDOW_META.get(lang, WINDOW_META["en"])
     groups = []
     for grp in raw_groups:
+        if not isinstance(grp, dict):
+            continue
         raw_name = str(grp.get("name") or "").strip()
         g_name, g_order = GROUP_META.get(raw_name.lower(), (raw_name, 99))
+        raw_buckets = grp.get("buckets")
+        if not isinstance(raw_buckets, list):
+            continue
         buckets = []
-        for b in grp.get("buckets") or []:
-            frac = b.get("remaining_fraction")
-            if frac is None:
+        for b in raw_buckets:
+            if not isinstance(b, dict):
                 continue
-            rem_pct = int(round(max(0.0, min(100.0, float(frac) * 100.0))))
+            raw_frac = b.get("remaining_fraction")
+            if isinstance(raw_frac, bool) or raw_frac is None:
+                continue
+            try:
+                frac_val = float(raw_frac)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(frac_val):
+                continue
+            rem_pct = int(round(max(0.0, min(100.0, frac_val * 100.0))))
             w_key = str(b.get("window") or "other").lower()
             w_label, w_order = w_map.get(w_key, (str(b.get("name") or w_key), 99))
             inactive, local_time, countdown = format_reset(b.get("reset_time"), lang)
@@ -235,6 +260,10 @@ def main() -> int:
         groups = parse_groups(stdout, args.lang)
     except Exception as exc:
         sys.stderr.write(f"Failed to parse agy output: {exc}\n")
+        return 1
+
+    if not groups:
+        sys.stderr.write("No quota windows found in `agy /usage` output. Run with `--raw` to inspect.\n")
         return 1
 
     print(render_box(groups, elapsed=elapsed, use_color=use_color, lang=args.lang))
