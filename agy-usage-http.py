@@ -41,7 +41,7 @@ DEFAULT_MAX_STALE_SECS = int(os.environ.get("AGY_USAGE_MAX_STALE_SECS", "1800"))
 DEFAULT_COLD_WAIT_SECS = 8.0
 DEFAULT_INSTANCE_ID = os.environ.get("AGY_PROVIDER_INSTANCE_ID", "antigravity")
 DEFAULT_LANG = os.environ.get("AGY_USAGE_LANG", "en").lower()
-VALID_STYLES = ("bars", "lines", "plain", "theme")
+VALID_STYLES = ("bars", "dots", "lines", "plain", "theme")
 _env_style = os.environ.get("AGY_USAGE_STYLE", "bars").lower()
 DEFAULT_STYLE = _env_style if _env_style in VALID_STYLES else "bars"
 AUTH_TOKEN = os.environ.get("AGY_USAGE_TOKEN", "").strip()
@@ -144,7 +144,11 @@ def make_stock_bar(remaining_pct: float, style: str, segments: int = 10) -> str:
     filled = _bar_filled_count(remaining_pct, segments)
     if style == "lines":
         return ("━" * filled) + ("─" * (segments - filled))
-    return ("█" * filled) + ("░" * (segments - filled))
+    if style == "dots":
+        return ("●" * filled) + ("○" * (segments - filled))
+    # Use matching geometric squares (■/□, U+25A0/U+25A1) instead of █/░ (U+2588/U+2591),
+    # which have mismatched fallback glyph heights and uneven subpixel seams on iOS.
+    return ("■" * filled) + ("□" * (segments - filled))
 
 
 def log(msg: str) -> None:
@@ -282,36 +286,23 @@ def apply_pace_marker(bar: str, resets_at: str | None, window_mins: int | None) 
 
 
 def apply_invisible_pace(bar: str, resets_at: str | None, window_mins: int | None) -> str:
-    """Encode remaining-time pace (1..19 / 20) invisibly inside the 10 block chars (`█`/`░`).
+    """Encode remaining-time pace (1..19 / 20) invisibly inside the 10 bar chars.
 
-    Inserts one zero-width format character (U+200C odd / U+200D even) after the
-    pace slot so stock T3 / iOS renders pure `█████████░` while the custom theme's
+    Inserts one zero-width format character (U+2063 odd / U+2064 even) after the
+    pace slot so stock T3 / iOS renders clean bars while the custom theme's
     COLRv0 GSUB font renders the exact 6px cutout + 2px pace tick.
+    (Avoids U+200C ZWNJ, which intentionally breaks OpenType ligatures in HarfBuzz.)
     """
     pace_step = _compute_pace_step(resets_at, window_mins)
     if pace_step is None:
         return bar
     slot = (pace_step - 1) // 2
-    marker = "\u200d" if (pace_step % 2 == 0) else "\u200c"
+    marker = "\u2064" if (pace_step % 2 == 0) else "\u2063"
     chars = list(bar)
     if slot >= len(chars):
         return bar
     chars.insert(slot + 1, marker)
     return "".join(chars)
-
-
-_INV_PCT_CHARS = {str(d): chr(0xFE00 + d) * 2 for d in range(10)}
-_INV_PCT_CHARS["%"] = chr(0xFE0A) * 2
-
-
-def encode_invisible_pct(rem_display: int) -> str:
-    """Encode `<rem>%` as self-doubled zero-width Variation Selectors (U+FE00..U+FE0A).
-
-    Zero-width & invisible on stock T3 / iOS; ligated unambiguously (each symbol
-    has its own unique codepoint) into crisp 30px semi-bold digits by the
-    `T3 Antigravity Pct` font when the custom desktop theme is active.
-    """
-    return "".join(_INV_PCT_CHARS[ch] for ch in f"{rem_display}%")
 
 
 def build_raw_entry(
@@ -400,17 +391,11 @@ def format_entries_to_accounts(
             grouped[g_slug] = acct
         rem = max(0.0, min(100.0, float(e["remainingPct"])))
         used_pct = int(round(100.0 - rem))
-        rem_display = int(round(rem))
         w_label = e["wLabelZh"] if lang == "zh" else e["wLabelEn"]
         if style == "plain":
             label = w_label
-        elif style == "bars":
-            bar = apply_invisible_pace(make_stock_bar(rem, "bars"), e.get("resetsAt"), e.get("wMins"))
-            title_nb = w_label.replace("-", "\u2011").replace(" ", "\u00a0")
-            pct_encoded = encode_invisible_pct(rem_display)
-            label = f"{bar}\u2002\u2060{title_nb}\u2060\u2062\u2062\u200b{pct_encoded}"
         else:
-            bar = make_stock_bar(rem, style)
+            bar = apply_invisible_pace(make_stock_bar(rem, style), e.get("resetsAt"), e.get("wMins"))
             label = f"{bar}\u2002{w_label}"
         win = {
             "id": f"{g_slug}_{e['wSlug']}",
