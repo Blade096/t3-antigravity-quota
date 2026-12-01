@@ -434,14 +434,14 @@ const DARK_PALETTE  = ["#141417", "#2b273c", "#3e3858", "#0b0b0d", "#f4f4f5"];
 const fonts = {
   compactLight: buildWoffFont({ familyName: "T3AGVCompact",     barX0: 0,    barX1: 1960,  barY0: 22,   barY1: 180, radius: 56,  stripeW: 20, pitch: 120, palette: LIGHT_PALETTE, advanceWidth: 2120 }),
   compactDark:  buildWoffFont({ familyName: "T3AGVCompactDark", barX0: 0,    barX1: 1960,  barY0: 22,   barY1: 180, radius: 56,  stripeW: 20, pitch: 120, palette: DARK_PALETTE,  advanceWidth: 2120 }),
-  medLight:     buildWoffFont({ familyName: "T3AGVMed",         barX0: 4000, barX1: 13660, barY0: -500, barY1: 140, radius: 120, stripeW: 20, pitch: 120, palette: LIGHT_PALETTE }),
-  medDark:      buildWoffFont({ familyName: "T3AGVMedDark",     barX0: 4000, barX1: 13660, barY0: -500, barY1: 140, radius: 120, stripeW: 20, pitch: 120, palette: DARK_PALETTE }),
-  midLight:     buildWoffFont({ familyName: "T3AGVMid",         barX0: 4000, barX1: 15340, barY0: -500, barY1: 140, radius: 120, stripeW: 20, pitch: 120, palette: LIGHT_PALETTE }),
-  midDark:      buildWoffFont({ familyName: "T3AGVMidDark",     barX0: 4000, barX1: 15340, barY0: -500, barY1: 140, radius: 120, stripeW: 20, pitch: 120, palette: DARK_PALETTE }),
-  wideLight:    buildWoffFont({ familyName: "T3AGVWide",        barX0: 4000, barX1: 16940, barY0: -500, barY1: 140, radius: 120, stripeW: 20, pitch: 120, palette: LIGHT_PALETTE }),
-  wideDark:     buildWoffFont({ familyName: "T3AGVWideDark",    barX0: 4000, barX1: 16940, barY0: -500, barY1: 140, radius: 120, stripeW: 20, pitch: 120, palette: DARK_PALETTE }),
-  xlLight:      buildWoffFont({ familyName: "T3AGVXl",          barX0: 4000, barX1: 18840, barY0: -500, barY1: 140, radius: 120, stripeW: 20, pitch: 120, palette: LIGHT_PALETTE }),
-  xlDark:       buildWoffFont({ familyName: "T3AGVXlDark",      barX0: 4000, barX1: 18840, barY0: -500, barY1: 140, radius: 120, stripeW: 20, pitch: 120, palette: DARK_PALETTE }),
+  medLight:     buildWoffFont({ familyName: "T3AGVMed",         barX0: 4000, barX1: 13660, barY0: -600, barY1: 40,  radius: 120, stripeW: 20, pitch: 120, palette: LIGHT_PALETTE }),
+  medDark:      buildWoffFont({ familyName: "T3AGVMedDark",     barX0: 4000, barX1: 13660, barY0: -600, barY1: 40,  radius: 120, stripeW: 20, pitch: 120, palette: DARK_PALETTE }),
+  midLight:     buildWoffFont({ familyName: "T3AGVMid",         barX0: 4000, barX1: 15340, barY0: -600, barY1: 40,  radius: 120, stripeW: 20, pitch: 120, palette: LIGHT_PALETTE }),
+  midDark:      buildWoffFont({ familyName: "T3AGVMidDark",     barX0: 4000, barX1: 15340, barY0: -600, barY1: 40,  radius: 120, stripeW: 20, pitch: 120, palette: DARK_PALETTE }),
+  wideLight:    buildWoffFont({ familyName: "T3AGVWide",        barX0: 4000, barX1: 16940, barY0: -600, barY1: 40,  radius: 120, stripeW: 20, pitch: 120, palette: LIGHT_PALETTE }),
+  wideDark:     buildWoffFont({ familyName: "T3AGVWideDark",    barX0: 4000, barX1: 16940, barY0: -600, barY1: 40,  radius: 120, stripeW: 20, pitch: 120, palette: DARK_PALETTE }),
+  xlLight:      buildWoffFont({ familyName: "T3AGVXl",          barX0: 4000, barX1: 18840, barY0: -600, barY1: 40,  radius: 120, stripeW: 20, pitch: 120, palette: LIGHT_PALETTE }),
+  xlDark:       buildWoffFont({ familyName: "T3AGVXlDark",      barX0: 4000, barX1: 18840, barY0: -600, barY1: 40,  radius: 120, stripeW: 20, pitch: 120, palette: DARK_PALETTE }),
 };
 
 // Minimal crisp Antigravity gradient A-mark SVG data URL (clean vector, ~450 bytes!)
@@ -608,7 +608,7 @@ ${CARD_SEL} > div.space-y-1 > h3 {
     font-family: "T3 Antigravity Pooled Med", var(--font-sans, system-ui);
     font-size: 30px;
     font-weight: 600;
-    line-height: 30px;
+    line-height: 36px;
     letter-spacing: -0.02em;
     font-variant-numeric: tabular-nums;
     font-variant-emoji: normal;
@@ -626,6 +626,7 @@ ${CARD_SEL} > div.space-y-1 > h3 {
   }
   ${ROW_SEL} > span:first-child::after {
     content: var(--t3-agv-left, " left");
+    padding-inline-start: 4px;
     font-size: 14px;
     font-weight: 400;
     letter-spacing: 0;
@@ -636,7 +637,7 @@ ${CARD_SEL} > div.space-y-1 > h3 {
     align-self: first baseline;
     position: relative;
     inset-inline-start: 691px;
-    transform: translate(calc(-100% - var(--t3-agv-quota-row-padding)), 13px);
+    transform: translate(calc(-100% - var(--t3-agv-quota-row-padding)), 18px);
     max-width: 440px;
     overflow: hidden;
     text-overflow: ellipsis;
