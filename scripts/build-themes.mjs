@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
- * Reproducible builder for the T3 Code Antigravity HTTP Quota themes
- * (`themes/t3-default-antigravity-en.json` and `themes/t3-default-antigravity-zh.json`).
+ * Reproducible builder for the T3 Code Antigravity HTTP Quota theme
+ * (`themes/t3-default-antigravity.json`).
  *
  * Generates zero-dependency COLRv0 + CPAL + GSUB OpenType WOFF fonts that turn
- * the 10 Unicode meter blocks (`🟩`/`🟨`/`🟥`/`⬜`) emitted by `agy-usage-http.py`
- * into T3 Code's signature Antigravity purple (#8c7bd1) pooled progress bars
- * with 135° diagonal hatching on the spent share, in both light and dark modes.
+ * the 10 Unicode meter blocks (`🟩`/`🟨`/`🟥`/`⬜` + inline pace slot) emitted by
+ * `agy-usage-http.py` into T3 Code's signature Antigravity purple (#8c7bd1) pooled
+ * progress bars with 135° diagonal hatching and 6px pace cutout, in both light and
+ * dark modes, with automatic `:lang(...)` localization matching T3 Code's UI locale.
  */
 
 import fs from "node:fs";
@@ -459,8 +460,28 @@ const AGV_SVG_DATA_URL =
 const CARD_SEL = `section.space-y-3.rounded-xl.border.p-4:has(> h2 + div.space-y-1:last-child > h3 + div.flex.justify-between.gap-3.text-sm.text-muted-foreground + div.flex.justify-between.gap-3.text-sm.text-muted-foreground)`;
 const ROW_SEL = `${CARD_SEL} > div.space-y-1 > h3 ~ div.flex.justify-between.gap-3.text-sm.text-muted-foreground`;
 
-function buildCss(leftSuffix) {
+function buildCss() {
+  const LANG_SUFFIXES = [
+    ["zh", " 剩余"],
+    ["zh-TW", " 剩餘"],
+    ["zh-HK", " 剩餘"],
+    ["zh-Hant", " 剩餘"],
+    ["ja", " 残り"],
+    ["ko", " 남음"],
+    ["de", " übrig"],
+    ["es", " restante"],
+    ["fr", " restant"],
+    ["pt", " restante"],
+    ["ru", " осталось"],
+    ["sv", " kvar"],
+  ];
+  const langRules = [
+    `:root { --t3-agv-left: " left"; }`,
+    ...LANG_SUFFIXES.map(([lang, suffix]) => `:root:lang(${lang}) { --t3-agv-left: "${suffix}"; }`),
+  ].join("\n");
+
   return `/* Antigravity HTTP quota — modeled after T3 UsageLimitsPooled (#8c7bd1) */
+${langRules}
 @font-face {
   font-family: "T3 Antigravity Compact";
   src: url("data:font/woff;base64,${fonts.compactLight}") format("woff");
@@ -604,7 +625,7 @@ ${CARD_SEL} > div.space-y-1 > h3 {
     letter-spacing: 0;
   }
   ${ROW_SEL} > span:first-child::after {
-    content: "${leftSuffix}";
+    content: var(--t3-agv-left, " left");
     font-size: 14px;
     font-weight: 400;
     letter-spacing: 0;
@@ -800,19 +821,14 @@ const DARK_COLORS = {
 
 fs.mkdirSync(path.join(ROOT, "themes"), { recursive: true });
 
-for (const [slug, name, suffix] of [
-  ["t3-default-antigravity-en.json", "T3 Default · Antigravity", " left"],
-  ["t3-default-antigravity-zh.json", "T3 默认 · Antigravity", " 剩余"],
-]) {
-  const theme = {
-    version: 1,
-    name,
-    appearance: "light",
-    colors: BASE_COLORS,
-    variants: { dark: DARK_COLORS },
-    css: buildCss(suffix),
-  };
-  const outPath = path.join(ROOT, "themes", slug);
-  fs.writeFileSync(outPath, JSON.stringify(theme, null, 2) + "\n", "utf8");
-  console.log("Wrote", path.relative(ROOT, outPath), `(${theme.css.length} chars CSS)`);
-}
+const theme = {
+  version: 1,
+  name: "T3 Default · Antigravity",
+  appearance: "light",
+  colors: BASE_COLORS,
+  variants: { dark: DARK_COLORS },
+  css: buildCss(),
+};
+const outPath = path.join(ROOT, "themes", "t3-default-antigravity.json");
+fs.writeFileSync(outPath, JSON.stringify(theme, null, 2) + "\n", "utf8");
+console.log("Wrote", path.relative(ROOT, outPath), `(${theme.css.length} chars CSS)`);
