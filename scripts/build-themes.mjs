@@ -147,14 +147,17 @@ function buildWoffFont({ familyName, barX0, barX1, barY0, barY1, radius, stripeW
   };
 
   addGlyph([], UPM); // 0 .notdef
-  addGlyph([], UPM); // 1 green         (U+1F7E9 🟩)
+  addGlyph([], UPM); // 1 green / █     (U+1F7E9 🟩, U+2588 █)
   addGlyph([], UPM); // 2 yellow        (U+1F7E8 🟨)
   addGlyph([], UPM); // 3 red           (U+1F7E5 🟥)
-  addGlyph([], UPM); // 4 empty         (U+2B1C  ⬜)
+  addGlyph([], UPM); // 4 empty / ░     (U+2B1C  ⬜, U+2591 ░)
   addGlyph([], UPM); // 5 filled+odd    (U+2B1B  ⬛)  pace = (slot*2 + 1)/20
   addGlyph([], UPM); // 6 filled+even   (U+1F7E6 🟦)  pace = (slot*2 + 2)/20
   addGlyph([], UPM); // 7 empty+odd     (U+1F7EA 🟪)  pace = (slot*2 + 1)/20
   addGlyph([], UPM); // 8 empty+even    (U+1F7EB 🟫)  pace = (slot*2 + 2)/20
+  addGlyph([], 0);   // 9 invis odd     (U+200C ZWNJ) pace = (slot*2 + 1)/20 inside █/░
+  addGlyph([], 0);   // 10 invis even   (U+200D ZWJ)  pace = (slot*2 + 2)/20 inside █/░
+  addGlyph([], 0);   // 11 en-space     (U+2002)      collapsed to 0px in themed bar mode
 
   const G_TRACK = addGlyph([roundedRectContour(barX0, barY0, barX1, barY1, radius)], advanceWidth);
   // Inset hatch by full radius so diagonals never bleed past rounded corners
@@ -250,7 +253,7 @@ function buildWoffFont({ familyName, barX0, barX1, barY0, barY1, radius, stripeW
   os2.writeInt16BE(25, 26); os2.writeInt16BE(150, 28);
   os2.write("T3AG", 58, "ascii");
   os2.writeUInt16BE(0x0040, 62);
-  os2.writeUInt16BE(0x2b1b, 64);
+  os2.writeUInt16BE(0x2002, 64);
   os2.writeUInt16BE(0xffff, 66);
   os2.writeInt16BE(ASCENDER, 68);
   os2.writeInt16BE(DESCENDER, 70);
@@ -278,6 +281,11 @@ function buildWoffFont({ familyName, barX0, barX1, barY0, barY1, radius, stripeW
   const name = Buffer.concat([u16(0), u16(nameRecords.length), u16(6 + nameRecords.length * 12), ...recBufs, ...strBufs]);
 
   const groups = [
+    [0x2002, 0x2002, 11],
+    [0x200c, 0x200c, 9],
+    [0x200d, 0x200d, 10],
+    [0x2588, 0x2588, 1],
+    [0x2591, 0x2591, 4],
     [0x2b1b, 0x2b1b, 5],
     [0x2b1c, 0x2b1c, 4],
     [0x1f7e5, 0x1f7e5, 3],
@@ -326,7 +334,6 @@ function buildWoffFont({ familyName, barX0, barX1, barY0, barY1, radius, stripeW
   ]);
 
   const buildLigSet = (ligs) => {
-    // OpenType spec: longer ligatures first so 11-char pace bars match before 10-char bars
     ligs.sort((a, b) => b[1].length - a[1].length);
     let off = 2 + ligs.length * 2;
     const offs = [], bufs = [];
@@ -338,13 +345,28 @@ function buildWoffFont({ familyName, barX0, barX1, barY0, barY1, radius, stripeW
     }
     return Buffer.concat([u16(ligs.length), ...offs, ...bufs]);
   };
+
+  // Lookup 1 (only 4 ligatures!): fold monochrome block + invisible pace marker
+  // (█+U+200C -> gid 5, █+U+200D -> gid 6, ░+U+200C -> gid 7, ░+U+200D -> gid 8)
+  // so Lookup 2 reuses the exact same 220 10-glyph bar ligatures for BOTH Option A (`bars`) and `theme`!
+  const l1bSets = [
+    buildLigSet([[5, [9]], [6, [10]]]),
+    buildLigSet([[7, [9]], [8, [10]]]),
+  ];
+  const l1bCov = Buffer.concat([u16(1), u16(2), u16(1), u16(4)]);
+  const l1bHdr = 6 + l1bSets.length * 2;
+  const l1bSub = Buffer.concat([
+    u16(1), u16(l1bHdr), u16(l1bSets.length),
+    u16(l1bHdr + l1bCov.length), u16(l1bHdr + l1bCov.length + l1bSets[0].length),
+    l1bCov, ...l1bSets,
+  ]);
+  const lookup1Fold = Buffer.concat([u16(4), u16(0), u16(1), u16(8), l1bSub]);
+
   const firstGlyphs = [1, 4, 5, 6, 7, 8];
   const ligMap = new Map(firstGlyphs.map((g) => [g, []]));
   for (let filled = 0; filled <= 10; filled++) {
     const base = [...Array(filled).fill(1), ...Array(10 - filled).fill(4)];
-    // No pace marker (10 emoji squares)
     ligMap.get(base[0]).push([G_BAR[filled][0], base.slice(1)]);
-    // 19 pace positions (always 10 Emoji_Presentation=Yes squares — single HarfBuzz run on all OSes!)
     for (let pace = 1; pace <= 19; pace++) {
       const slot = Math.floor((pace - 1) / 2); // 0..9
       const isEven = pace % 2 === 0;
@@ -356,17 +378,24 @@ function buildWoffFont({ familyName, barX0, barX1, barY0, barY1, radius, stripeW
     }
   }
   const ligSets = firstGlyphs.map((g) => buildLigSet(ligMap.get(g)));
-  const l1Cov = Buffer.concat([u16(1), u16(firstGlyphs.length), ...firstGlyphs.map(u16)]);
-  const l1HeaderSize = 6 + ligSets.length * 2;
-  let lsOff = l1HeaderSize + l1Cov.length;
+  const l2Cov = Buffer.concat([u16(1), u16(firstGlyphs.length), ...firstGlyphs.map(u16)]);
+  const l2HeaderSize = 6 + ligSets.length * 2;
+  let lsOff = l2HeaderSize + l2Cov.length;
   const lsOffs = [];
   for (const ls of ligSets) { lsOffs.push(u16(lsOff)); lsOff += ls.length; }
-  const l1Sub = Buffer.concat([u16(1), u16(l1HeaderSize), u16(ligSets.length), ...lsOffs, l1Cov, ...ligSets]);
-  const lookup1 = Buffer.concat([u16(4), u16(0), u16(1), u16(8), l1Sub]);
+  const l2Sub = Buffer.concat([u16(1), u16(l2HeaderSize), u16(ligSets.length), ...lsOffs, l2Cov, ...ligSets]);
+  const lookup2 = Buffer.concat([u16(4), u16(0), u16(1), u16(8), l2Sub]);
 
   const scriptList = Buffer.concat([u16(1), tagBuf("DFLT"), u16(8), u16(4), u16(0), u16(0), u16(0xffff), u16(1), u16(0)]);
-  const featureList = Buffer.concat([u16(1), tagBuf("liga"), u16(8), u16(0), u16(2), u16(0), u16(1)]);
-  const lookupList = Buffer.concat([u16(2), u16(6), u16(6 + lookup0.length), lookup0, lookup1]);
+  const featureList = Buffer.concat([u16(1), tagBuf("liga"), u16(8), u16(0), u16(3), u16(0), u16(1), u16(2)]);
+  const llHdr = 2 + 3 * 2;
+  const lookupList = Buffer.concat([
+    u16(3),
+    u16(llHdr),
+    u16(llHdr + lookup0.length),
+    u16(llHdr + lookup0.length + lookup1Fold.length),
+    lookup0, lookup1Fold, lookup2,
+  ]);
   const gsub = Buffer.concat([u32(0x00010000), u16(10), u16(10 + scriptList.length), u16(10 + scriptList.length + featureList.length), scriptList, featureList, lookupList]);
 
   const rawTables = [
@@ -829,6 +858,338 @@ function buildPillWoff() {
   };
 }
 
+function buildPctWoff() {
+  // Monochrome OpenType GSUB font (`T3 Antigravity Pct`, U+2062-2064) used ONLY in
+  // desktop pooled cards (`>= 716px`). Turns invisible metadata embedded in Option A
+  // (`--style bars`) labels into:
+  //   - U+2062 U+2062 -> 180px invisible wrap spacer forcing Line 2 break at U+200B
+  //   - 4-bit binary codes over {U+2063, U+2064} -> crisp 30px semi-bold `0-9` and `%`
+  // On iOS / stock T3 (without custom theme), U+2060/U+2062/U+200B/U+2063/U+2064 are 0px invisible.
+  const UPM = 1000;
+  const ASCENDER = 820;
+  const DESCENDER = -200;
+
+  const signedArea2 = (pts) => {
+    let a = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const [x1, y1] = pts[i];
+      const [x2, y2] = pts[(i + 1) % pts.length];
+      a += x1 * y2 - x2 * y1;
+    }
+    return a;
+  };
+  const ensureWinding = (pts, clockwise) => {
+    const a = signedArea2(pts);
+    if ((clockwise && a > 0) || (!clockwise && a < 0)) return [...pts].reverse();
+    return pts;
+  };
+  const strokePoly = (pts, w) => {
+    const hw = w / 2;
+    const left = [], right = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      let dx = 0, dy = 0;
+      if (i === 0) {
+        dx = pts[1][0] - p[0]; dy = pts[1][1] - p[1];
+      } else if (i === pts.length - 1) {
+        dx = p[0] - pts[i - 1][0]; dy = p[1] - pts[i - 1][1];
+      } else {
+        const ax = p[0] - pts[i - 1][0], ay = p[1] - pts[i - 1][1];
+        const bx = pts[i + 1][0] - p[0], by = pts[i + 1][1] - p[1];
+        const la = Math.hypot(ax, ay) || 1, lb = Math.hypot(bx, by) || 1;
+        dx = ax / la + bx / lb; dy = ay / la + by / lb;
+        if (Math.hypot(dx, dy) < 1e-3) { dx = ax; dy = ay; }
+      }
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len, ny = dx / len;
+      left.push([Math.round(p[0] + nx * hw), Math.round(p[1] + ny * hw), 1]);
+      right.push([Math.round(p[0] - nx * hw), Math.round(p[1] - ny * hw), 1]);
+    }
+    return ensureWinding([...left, ...right.reverse()], true);
+  };
+  const ellipsePts = (cx, cy, rx, ry, a0, a1, steps) => {
+    const pts = [];
+    for (let i = 0; i <= steps; i++) {
+      const a = a0 + ((a1 - a0) * i) / steps;
+      pts.push([cx + rx * Math.cos(a), cy + ry * Math.sin(a)]);
+    }
+    return pts;
+  };
+  const ringContours = (cx, cy, rx, ry, w, steps = 28) => {
+    const hw = w / 2;
+    const outer = [], inner = [];
+    for (let i = 0; i < steps; i++) {
+      const a = (2 * Math.PI * i) / steps;
+      outer.push([Math.round(cx + (rx + hw) * Math.cos(a)), Math.round(cy + (ry + hw) * Math.sin(a)), 1]);
+      inner.push([Math.round(cx + (rx - hw) * Math.cos(a)), Math.round(cy + (ry - hw) * Math.sin(a)), 1]);
+    }
+    return [ensureWinding(outer, true), ensureWinding(inner, false)];
+  };
+
+  // Semi-bold (`weight 600`) geometric Inter-style numerals at UPM 1000
+  const W = 112;
+  const symContours = {
+    "0": ringContours(300, 360, 195, 304, W, 28),
+    "1": [
+      strokePoly([[335, 0], [335, 720]], W),
+      strokePoly([[145, 558], [335, 676]], W),
+    ],
+    "2": [
+      strokePoly([
+        ...ellipsePts(300, 520, 188, 146, Math.PI * 0.96, -0.22, 18),
+        [118, 56],
+      ], W),
+      strokePoly([[98, 56], [510, 56]], W),
+    ],
+    "3": [
+      strokePoly([
+        ...ellipsePts(292, 535, 174, 134, Math.PI * 0.88, -Math.PI * 0.52, 16),
+        [240, 392],
+        ...ellipsePts(298, 212, 192, 160, Math.PI * 0.52, -Math.PI * 0.88, 18),
+      ], W),
+    ],
+    "4": [
+      strokePoly([[395, 0], [395, 720]], W),
+      strokePoly([[395, 682], [95, 226]], W),
+      strokePoly([[95, 226], [525, 226]], W),
+    ],
+    "5": [
+      strokePoly([[485, 664], [148, 664]], W),
+      strokePoly([
+        [152, 664], [136, 392],
+        ...ellipsePts(300, 232, 188, 180, Math.PI * 0.78, -Math.PI * 0.88, 18),
+      ], W),
+    ],
+    "6": [
+      ...ringContours(302, 228, 186, 176, W, 24),
+      strokePoly(ellipsePts(346, 392, 232, 272, Math.PI * 1.12, Math.PI * 0.34, 16), W),
+    ],
+    "7": [
+      strokePoly([[96, 664], [500, 664]], W),
+      strokePoly([[482, 664], [220, 0]], W),
+    ],
+    "8": [
+      ...ringContours(300, 540, 164, 128, W, 24),
+      ...ringContours(300, 206, 192, 152, W, 24),
+    ],
+    "9": [
+      ...ringContours(298, 492, 186, 176, W, 24),
+      strokePoly(ellipsePts(254, 328, 232, 272, Math.PI * 0.12, -Math.PI * 0.66, 16), W),
+    ],
+    "%": [
+      ...ringContours(235, 548, 118, 122, 86, 24),
+      ...ringContours(630, 174, 118, 122, 86, 24),
+      strokePoly([[200, 20], [665, 700]], 88),
+    ],
+  };
+
+  const glyphs = [];
+  const widths = [];
+  const addGlyph = (contours, adv = 0) => {
+    const id = glyphs.length;
+    const { buf, xMin } = encodeSimpleGlyph(contours);
+    glyphs.push({ contours, buf, xMin });
+    widths.push(adv);
+    return id;
+  };
+
+  addGlyph([], 500); // 0 .notdef
+  const G_SPACER_IN = addGlyph([], 0);      // 1 U+2062
+  const G_SPACER_OUT = addGlyph([], 12857); // 2 180px @ 14px ::first-line -> forces Line 2 wrap at U+200B
+
+  const symbols = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "%"];
+  const inGids = [];
+  const symGids = [];
+  for (const s of symbols) {
+    inGids.push(addGlyph([], 0));
+    symGids.push(addGlyph(symContours[s], s === "%" ? 865 : 600));
+  }
+
+  // Self-doubled Variation Selector pairs (U+FE00+i repeated twice -> digit/%)
+  // Disjoint first-glyph per symbol so HarfBuzz Default_Ignorable skipping can never cross symbols!
+  const ligMap = new Map([[G_SPACER_IN, [[G_SPACER_OUT, [G_SPACER_IN]]]]]);
+  for (let i = 0; i < symbols.length; i++) {
+    ligMap.set(inGids[i], [[symGids[i], [inGids[i]]]]);
+  }
+
+  const firstGlyphs = [...ligMap.keys()].sort((a, b) => a - b);
+  const buildLigSet = (ligs) => {
+    ligs.sort((a, b) => b[1].length - a[1].length);
+    let off = 2 + ligs.length * 2;
+    const offs = [], bufs = [];
+    for (const [ligGlyph, comps] of ligs) {
+      offs.push(u16(off));
+      const lb = Buffer.concat([u16(ligGlyph), u16(comps.length + 1), ...comps.map(u16)]);
+      bufs.push(lb);
+      off += lb.length;
+    }
+    return Buffer.concat([u16(ligs.length), ...offs, ...bufs]);
+  };
+  const ligSets = firstGlyphs.map((g) => buildLigSet(ligMap.get(g)));
+  const l0Cov = Buffer.concat([u16(1), u16(firstGlyphs.length), ...firstGlyphs.map(u16)]);
+  const l0HdrSize = 6 + ligSets.length * 2;
+  let lsOff = l0HdrSize + l0Cov.length;
+  const lsOffs = [];
+  for (const ls of ligSets) { lsOffs.push(u16(lsOff)); lsOff += ls.length; }
+  const l0Sub = Buffer.concat([u16(1), u16(l0HdrSize), u16(ligSets.length), ...lsOffs, l0Cov, ...ligSets]);
+  const lookup0 = Buffer.concat([u16(4), u16(0), u16(1), u16(8), l0Sub]);
+
+  const scriptList = Buffer.concat([u16(1), tagBuf("DFLT"), u16(8), u16(4), u16(0), u16(0), u16(0xffff), u16(1), u16(0)]);
+  const featureList = Buffer.concat([u16(1), tagBuf("liga"), u16(8), u16(0), u16(1), u16(0)]);
+  const lookupList = Buffer.concat([u16(1), u16(4), lookup0]);
+  const gsub = Buffer.concat([
+    u32(0x00010000), u16(10), u16(10 + scriptList.length),
+    u16(10 + scriptList.length + featureList.length),
+    scriptList, featureList, lookupList,
+  ]);
+
+  const numGlyphs = glyphs.length;
+  const locaParts = [], glyfParts = [];
+  let gOff = 0;
+  for (const g of glyphs) { locaParts.push(u32(gOff)); glyfParts.push(g.buf); gOff += g.buf.length; }
+  locaParts.push(u32(gOff));
+  const glyf = Buffer.concat(glyfParts);
+  const loca = Buffer.concat(locaParts);
+
+  let maxPts = 0, maxContours = 0;
+  let gxMin = 0, gyMin = 0, gxMax = 0, gyMax = 0;
+  for (const g of glyphs) {
+    maxContours = Math.max(maxContours, g.contours.length);
+    maxPts = Math.max(maxPts, g.contours.reduce((a, c) => a + c.length, 0));
+    for (const c of g.contours) {
+      for (const [x, y] of c) {
+        if (x < gxMin) gxMin = x;
+        if (y < gyMin) gyMin = y;
+        if (x > gxMax) gxMax = x;
+        if (y > gyMax) gyMax = y;
+      }
+    }
+  }
+  const maxAdv = Math.max(...widths);
+  const maxp = Buffer.concat([
+    u32(0x00010000), u16(numGlyphs), u16(maxPts), u16(maxContours),
+    u16(0), u16(0), u16(1), u16(0), u16(0), u16(0), u16(0), u16(0), u16(0), u16(0), u16(0),
+  ]);
+
+  const head = Buffer.alloc(54);
+  head.writeUInt32BE(0x00010000, 0);
+  head.writeUInt32BE(0x00010000, 4);
+  head.writeUInt32BE(0x5f0f3cf5, 12);
+  head.writeUInt16BE(0x000b, 16);
+  head.writeUInt16BE(UPM, 18);
+  head.writeInt16BE(gxMin, 36);
+  head.writeInt16BE(gyMin, 38);
+  head.writeInt16BE(gxMax, 40);
+  head.writeInt16BE(gyMax, 42);
+  head.writeUInt16BE(8, 46);
+  head.writeInt16BE(2, 48);
+  head.writeInt16BE(1, 50);
+
+  const hhea = Buffer.alloc(36);
+  hhea.writeUInt32BE(0x00010000, 0);
+  hhea.writeInt16BE(ASCENDER, 4);
+  hhea.writeInt16BE(DESCENDER, 6);
+  hhea.writeUInt16BE(maxAdv, 10);
+  hhea.writeInt16BE(gxMin, 12);
+  hhea.writeInt16BE(gxMax, 16);
+  hhea.writeInt16BE(1, 18);
+  hhea.writeUInt16BE(numGlyphs, 34);
+
+  const hmtx = Buffer.concat(widths.map((w, i) => Buffer.concat([u16(w), s16(glyphs[i].xMin)])));
+
+  const os2 = Buffer.alloc(96);
+  os2.writeUInt16BE(4, 0);
+  os2.writeInt16BE(600, 2);
+  os2.writeUInt16BE(600, 4);
+  os2.writeUInt16BE(5, 6);
+  os2.writeInt16BE(650, 10); os2.writeInt16BE(600, 12);
+  os2.writeInt16BE(650, 18); os2.writeInt16BE(600, 20);
+  os2.writeInt16BE(50, 26); os2.writeInt16BE(300, 28);
+  os2.write("T3AG", 58, "ascii");
+  os2.writeUInt16BE(0x0040, 62);
+  os2.writeUInt16BE(0x2062, 64);
+  os2.writeUInt16BE(0xfe0a, 66);
+  os2.writeInt16BE(ASCENDER, 68);
+  os2.writeInt16BE(DESCENDER, 70);
+  os2.writeUInt16BE(ASCENDER, 74);
+  os2.writeUInt16BE(Math.abs(DESCENDER), 76);
+  os2.writeInt16BE(525, 86);
+  os2.writeInt16BE(720, 88);
+
+  const post = Buffer.alloc(32);
+  post.writeUInt32BE(0x00030000, 0);
+
+  const familyName = "T3AGVPct";
+  const nameRecords = [[1, familyName], [2, "SemiBold"], [4, familyName], [6, familyName]];
+  const strBufs = nameRecords.map(([, s]) => {
+    const b = Buffer.alloc(s.length * 2);
+    for (let i = 0; i < s.length; i++) b.writeUInt16BE(s.charCodeAt(i), i * 2);
+    return b;
+  });
+  let strOff = 0;
+  const recBufs = nameRecords.map(([id], i) => {
+    const sb = strBufs[i];
+    const r = Buffer.concat([u16(3), u16(1), u16(0x0409), u16(id), u16(sb.length), u16(strOff)]);
+    strOff += sb.length;
+    return r;
+  });
+  const name = Buffer.concat([u16(0), u16(nameRecords.length), u16(6 + nameRecords.length * 12), ...recBufs, ...strBufs]);
+
+  const groups = [
+    [0x2062, 0x2062, G_SPACER_IN],
+    ...inGids.map((g, i) => [0xfe00 + i, 0xfe00 + i, g]),
+  ];
+  const fmt12 = Buffer.concat([
+    u16(12), u16(0), u32(16 + groups.length * 12), u32(0), u32(groups.length),
+    ...groups.flatMap(([s, e, g]) => [u32(s), u32(e), u32(g)]),
+  ]);
+  const cmap = Buffer.concat([u16(0), u16(2), u16(0), u16(4), u32(20), u16(3), u16(10), u32(20), fmt12]);
+
+  const rawTables = [
+    ["GSUB", gsub], ["OS/2", os2], ["cmap", cmap], ["glyf", glyf], ["head", head],
+    ["hhea", hhea], ["hmtx", hmtx], ["loca", loca], ["maxp", maxp], ["name", name], ["post", post],
+  ].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+
+  const numT = rawTables.length;
+  let searchRange = 16, entrySelector = 0;
+  while (searchRange * 2 <= numT * 16) { searchRange *= 2; entrySelector++; }
+  const sfntHdr = Buffer.concat([u32(0x00010000), u16(numT), u16(searchRange), u16(entrySelector), u16(numT * 16 - searchRange)]);
+  let sfntOff = 12 + numT * 16;
+  const dirEntries = [], paddedData = [], tableChecksums = [];
+  for (const [tag, data] of rawTables) {
+    const csum = checksum(data);
+    tableChecksums.push(csum);
+    dirEntries.push(Buffer.concat([tagBuf(tag), u32(csum), u32(sfntOff), u32(data.length)]));
+    const p = pad4(data); paddedData.push(p); sfntOff += p.length;
+  }
+  const fullSfnt = Buffer.concat([sfntHdr, ...dirEntries, ...paddedData]);
+  head.writeUInt32BE((0xb1b0afba - checksum(fullSfnt)) >>> 0, 8);
+
+  const woffDir = [], woffBlocks = [];
+  let woffOff = 44 + numT * 20;
+  for (let i = 0; i < rawTables.length; i++) {
+    const [tag, data] = rawTables[i];
+    const comp = zlib.deflateSync(data, { level: 9 });
+    const payload = comp.length < data.length ? comp : data;
+    const padded = pad4(payload);
+    woffDir.push(Buffer.concat([tagBuf(tag), u32(woffOff), u32(payload.length), u32(data.length), u32(tableChecksums[i])]));
+    woffBlocks.push(padded);
+    woffOff += padded.length;
+  }
+  const woffHdr = Buffer.alloc(44);
+  woffHdr.write("wOFF", 0, "ascii");
+  woffHdr.writeUInt32BE(0x00010000, 4);
+  woffHdr.writeUInt32BE(woffOff, 8);
+  woffHdr.writeUInt16BE(numT, 12);
+  woffHdr.writeUInt32BE(fullSfnt.length, 16);
+  woffHdr.writeUInt16BE(1, 20);
+
+  return {
+    base64: Buffer.concat([woffHdr, ...woffDir, ...woffBlocks]).toString("base64"),
+    unicodeRange: "U+2062, U+FE00-FE0A",
+  };
+}
+
 // Antigravity brand color from T3 Code's usageProviders.ts: #8c7bd1
 // Palette indices: 0=track, 1=hatch, 2=fill, 3=pace-halo, 4=pace-tick
 const LIGHT_PALETTE = ["#f4f4f6", "#e0dbf2", "#d4cef0", "#ffffff", "#18181b"];
@@ -861,6 +1222,8 @@ const fonts = {
   xlDark:       buildWoffFont({ familyName: "T3AGVXlDark",      barX0: 4000, barX1: 18840, barY0: -600, barY1: 40,  radius: 120, stripeW: 20, pitch: 120, palette: DARK_PALETTE }),
 };
 const pillFont = buildPillWoff();
+const pctFont = buildPctWoff();
+const BAR_UNICODE_RANGE = "U+1F7E5-1F7EB, U+2B1B-2B1C, U+2588, U+2591, U+2002, U+200C-200D";
 
 // Minimal crisp Antigravity gradient A-mark SVG data URL (clean vector, ~450 bytes!)
 const AGV_SVG_DATA_URL =
@@ -874,8 +1237,9 @@ const AGV_SVG_DATA_URL =
     `</svg>`,
   );
 
-// Matches our flat 1-account Antigravity HTTP card (any 2+ windows, including Gemini 4 Argon · Weekly!)
-const CARD_SEL = `section.space-y-3.rounded-xl.border.p-4:has(> h2 + div.space-y-1:last-child > h3 + div.flex.justify-between.gap-3.text-sm.text-muted-foreground + div.flex.justify-between.gap-3.text-sm.text-muted-foreground)`;
+// Matches BOTH Option A grouped Antigravity HTTP cards (`Gemini` / `Claude & GPT`, default)
+// AND flat 1-account `?style=theme` cards (any 2+ windows in the first account group).
+const CARD_SEL = `section.space-y-3.rounded-xl.border.p-4:has(> h2 + div.space-y-1 > h3 + div.flex.justify-between.gap-3.text-sm.text-muted-foreground + div.flex.justify-between.gap-3.text-sm.text-muted-foreground)`;
 const ROW_SEL = `${CARD_SEL} > div.space-y-1 > h3 ~ div.flex.justify-between.gap-3.text-sm.text-muted-foreground`;
 
 function buildCss() {
@@ -903,52 +1267,57 @@ ${langRules}
 @font-face {
   font-family: "T3 Antigravity Compact";
   src: url("data:font/woff;base64,${fonts.compactLight}") format("woff");
-  unicode-range: U+1F7E5-1F7EB, U+2B1B-2B1C;
+  unicode-range: ${BAR_UNICODE_RANGE};
 }
 @font-face {
   font-family: "T3 Antigravity Compact Dark";
   src: url("data:font/woff;base64,${fonts.compactDark}") format("woff");
-  unicode-range: U+1F7E5-1F7EB, U+2B1B-2B1C;
+  unicode-range: ${BAR_UNICODE_RANGE};
 }
 @font-face {
   font-family: "T3 Antigravity Pooled Med";
   src: url("data:font/woff;base64,${fonts.medLight}") format("woff");
-  unicode-range: U+1F7E5-1F7EB, U+2B1B-2B1C;
+  unicode-range: ${BAR_UNICODE_RANGE};
 }
 @font-face {
   font-family: "T3 Antigravity Pooled Med Dark";
   src: url("data:font/woff;base64,${fonts.medDark}") format("woff");
-  unicode-range: U+1F7E5-1F7EB, U+2B1B-2B1C;
+  unicode-range: ${BAR_UNICODE_RANGE};
 }
 @font-face {
   font-family: "T3 Antigravity Pooled Mid";
   src: url("data:font/woff;base64,${fonts.midLight}") format("woff");
-  unicode-range: U+1F7E5-1F7EB, U+2B1B-2B1C;
+  unicode-range: ${BAR_UNICODE_RANGE};
 }
 @font-face {
   font-family: "T3 Antigravity Pooled Mid Dark";
   src: url("data:font/woff;base64,${fonts.midDark}") format("woff");
-  unicode-range: U+1F7E5-1F7EB, U+2B1B-2B1C;
+  unicode-range: ${BAR_UNICODE_RANGE};
 }
 @font-face {
   font-family: "T3 Antigravity Pooled Wide";
   src: url("data:font/woff;base64,${fonts.wideLight}") format("woff");
-  unicode-range: U+1F7E5-1F7EB, U+2B1B-2B1C;
+  unicode-range: ${BAR_UNICODE_RANGE};
 }
 @font-face {
   font-family: "T3 Antigravity Pooled Wide Dark";
   src: url("data:font/woff;base64,${fonts.wideDark}") format("woff");
-  unicode-range: U+1F7E5-1F7EB, U+2B1B-2B1C;
+  unicode-range: ${BAR_UNICODE_RANGE};
 }
 @font-face {
   font-family: "T3 Antigravity Pooled XL";
   src: url("data:font/woff;base64,${fonts.xlLight}") format("woff");
-  unicode-range: U+1F7E5-1F7EB, U+2B1B-2B1C;
+  unicode-range: ${BAR_UNICODE_RANGE};
 }
 @font-face {
   font-family: "T3 Antigravity Pooled XL Dark";
   src: url("data:font/woff;base64,${fonts.xlDark}") format("woff");
-  unicode-range: U+1F7E5-1F7EB, U+2B1B-2B1C;
+  unicode-range: ${BAR_UNICODE_RANGE};
+}
+@font-face {
+  font-family: "T3 Antigravity Pct";
+  src: url("data:font/woff;base64,${pctFont.base64}") format("woff");
+  unicode-range: ${pctFont.unicodeRange};
 }
 @font-face {
   font-family: "T3 Antigravity Pill";
@@ -997,6 +1366,13 @@ ${CARD_SEL} > h2::before {
   background: url("${AGV_SVG_DATA_URL}") center / contain no-repeat;
 }
 ${CARD_SEL} > div.space-y-1 > h3 {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--muted-foreground);
+  padding-top: 2px;
+}
+${CARD_SEL} > h2 + div.space-y-1:last-child > h3 {
   display: none !important;
 }
 
@@ -1027,19 +1403,22 @@ ${CARD_SEL} > div.space-y-1 > h3 {
     grid-area: 1 / 1;
     align-self: first baseline;
     display: block;
-    white-space: pre;
-    font-family: "T3 Antigravity Pooled Med", var(--font-sans, system-ui);
+    width: 176px;
+    overflow: visible;
+    white-space: pre-wrap;
+    word-break: keep-all;
+    font-family: "T3 Antigravity Pooled Med", "T3 Antigravity Pct", var(--font-sans, system-ui);
     font-size: 30px;
     font-weight: 600;
     line-height: 36px;
-    letter-spacing: -0.02em;
+    letter-spacing: 0;
     font-variant-numeric: tabular-nums;
     font-variant-emoji: normal;
     font-variant-ligatures: common-ligatures;
     color: var(--foreground);
   }
   .dark ${ROW_SEL} > span:first-child {
-    font-family: "T3 Antigravity Pooled Med Dark", var(--font-sans, system-ui);
+    font-family: "T3 Antigravity Pooled Med Dark", "T3 Antigravity Pct", var(--font-sans, system-ui);
   }
   ${ROW_SEL} > span:first-child::first-line {
     font-size: 14px;
@@ -1082,10 +1461,10 @@ ${CARD_SEL} > div.space-y-1 > h3 {
 
 @container t3-antigravity (min-width: 800px) {
   ${ROW_SEL} > span:first-child {
-    font-family: "T3 Antigravity Pooled Mid", var(--font-sans, system-ui);
+    font-family: "T3 Antigravity Pooled Mid", "T3 Antigravity Pct", var(--font-sans, system-ui);
   }
   .dark ${ROW_SEL} > span:first-child {
-    font-family: "T3 Antigravity Pooled Mid Dark", var(--font-sans, system-ui);
+    font-family: "T3 Antigravity Pooled Mid Dark", "T3 Antigravity Pct", var(--font-sans, system-ui);
   }
   ${ROW_SEL} > span:last-child {
     inset-inline-start: 775px;
@@ -1095,10 +1474,10 @@ ${CARD_SEL} > div.space-y-1 > h3 {
 
 @container t3-antigravity (min-width: 880px) {
   ${ROW_SEL} > span:first-child {
-    font-family: "T3 Antigravity Pooled Wide", var(--font-sans, system-ui);
+    font-family: "T3 Antigravity Pooled Wide", "T3 Antigravity Pct", var(--font-sans, system-ui);
   }
   .dark ${ROW_SEL} > span:first-child {
-    font-family: "T3 Antigravity Pooled Wide Dark", var(--font-sans, system-ui);
+    font-family: "T3 Antigravity Pooled Wide Dark", "T3 Antigravity Pct", var(--font-sans, system-ui);
   }
   ${ROW_SEL} > span:last-child {
     inset-inline-start: 855px;
@@ -1108,10 +1487,10 @@ ${CARD_SEL} > div.space-y-1 > h3 {
 
 @container t3-antigravity (min-width: 960px) {
   ${ROW_SEL} > span:first-child {
-    font-family: "T3 Antigravity Pooled XL", var(--font-sans, system-ui);
+    font-family: "T3 Antigravity Pooled XL", "T3 Antigravity Pct", var(--font-sans, system-ui);
   }
   .dark ${ROW_SEL} > span:first-child {
-    font-family: "T3 Antigravity Pooled XL Dark", var(--font-sans, system-ui);
+    font-family: "T3 Antigravity Pooled XL Dark", "T3 Antigravity Pct", var(--font-sans, system-ui);
   }
   ${ROW_SEL} > span:last-child {
     inset-inline-start: 950px;

@@ -18,7 +18,7 @@ T3 Code supports custom **HTTP quota sources** (`Settings → Providers → Usag
    - **Zero token extraction / no private endpoints**: never reads OAuth tokens, keyrings, or internal Google URLs.
    - **Strict cooldown & no internal polling timer**: `agy-usage-http.py` has no background polling loop of its own. `start` warms the cache once on launch; thereafter it only invokes `agy` when `/usage` is requested (by T3 Limits, startup/config reload, or T3 background activity) and the snapshot is older than `--ttl` (default **300s / 5 min**), with exponential backoff on consecutive failures. *(Do not save `?refresh=1` in your T3 source URL — that query flag is for manual one-off refreshes only and intentionally bypasses both TTL and failure backoff.)*
    - **Stale-while-revalidate with timeout & expiry bounds**: serves warm cached snapshots in `<2ms` while refreshing asynchronously, caps cold-request waits at **8s** (below T3's 10s HTTP timeout, returning `503` + `Retry-After` if still warming up), and stops serving snapshots older than `--max-stale` (default **1800s / 30 min**) if refreshes keep failing.
-2. **Optional T3 Theme (`themes/t3-default-antigravity.json`)** — Because T3's HTTP quota source currently renders plain text rows, this single universal theme embeds reproducible **OpenType `COLRv0/CPAL + GSUB` WOFF fonts** (`scripts/build-themes.mjs`) that fuse all 10 emoji meter squares (`🟩`/`🟨`/`🟥`/`⬜` + inline pace-slot marker `⬛`/`🟦`/`🟪`/`🟫`, all `Emoji_Presentation=Yes` in one HarfBuzz run across macOS, Windows, and Linux) into a single atomic COLRv0 progress bar matching T3's original Antigravity `#8c7bd1` look (135° spent-share hatching, 6px pace cutout + 2px vertical tick, pixel-aligned `94px` cards across 4 responsive breakpoints `Med`/`Mid`/`Wide`/`XL`, Light/Dark support, and automatic `:lang(...)` suffix localization across all 10 T3 UI languages), plus a tiny `~2.5 KB` monochrome GSUB font (`T3 Antigravity Pill`) that rewrites EN/ZH right-hand pills to show only `↻ 3h 25m` / `↻ 4小时24分钟` and collapses unused `100%` pills to `0px` (hidden).
+2. **Optional T3 Theme (`themes/t3-default-antigravity.json`)** — Works directly on the **exact same default `http://127.0.0.1:18766/usage` endpoint** with zero extra flags. Without the theme (e.g., on T3 mobile or stock desktop), the bridge renders clean grouped monochrome bars (`█████████░ 5-hour`). When you import this single universal theme, embedded reproducible **OpenType `COLRv0/CPAL + GSUB` WOFF fonts** (`scripts/build-themes.mjs`) upgrade the exact same response into T3's original Antigravity `#8c7bd1` pooled cards (135° spent-share hatching, 6px pace cutout + 2px vertical tick, `30px` left-column percentage, 4 responsive breakpoints `Med`/`Mid`/`Wide`/`XL`, Light/Dark support, automatic `:lang(...)` localization across all 10 T3 UI languages, and a `~2.5 KB` GSUB pill font that rewrites EN/ZH pills to `↻ 3h 25m` / `↻ 4小时24分钟` and hides unused `100%` pills).
 3. **Bonus `agyu.py`** — A pretty terminal box viewer for quick checks from any shell.
 
 > **Important note on Google's policy:** As noted in [pingdotgg/t3code#43343](https://github.com/pingdotgg/t3code/discussions/43343), Google forum replies state that wrapping `agy -p` inside third-party apps is not officially supported on consumer plans, which is why T3 cannot ship built-in polling. This project is strictly an opt-in, local-only, user-run utility with on-demand caching and zero idle polling — use it at your own discretion.
@@ -74,12 +74,12 @@ python3 agy-usage-http.py stop
 
 1. Open **Settings → Providers → Usage providers → Add HTTP source** (`设置 → 提供商 → 用量数据提供方 → 添加 HTTP 来源`).
 2. Fill in:
-   - **URL**: `http://127.0.0.1:18766/usage` *(clean grouped `█████████░` monochrome bars out of the box on T3's stock theme — or `http://127.0.0.1:18766/usage?style=theme` if you import the custom pooled-bar theme below)*
+   - **URL**: `http://127.0.0.1:18766/usage`
    - **Bearer Token**: *(leave blank unless you set `AGY_USAGE_TOKEN`)*
    - **Label**: `Antigravity`
-3. *(Optional)* To get the native `#8c7bd1` pooled progress-bar UI shown in the screenshots above, import [`themes/t3-default-antigravity.json`](themes/t3-default-antigravity.json) and point the source URL to `http://127.0.0.1:18766/usage?style=theme` (or start the bridge with `--style theme`). The theme automatically follows T3 Code's UI language (`left` / `剩余` / `剩餘` / `残り` / `남음` / `übrig` / `restante` / `restant` / `осталось` / `kvar`) via `:lang(...)` and supports both Light and Dark modes.
+3. *(Optional)* To upgrade desktop/web to the native `#8c7bd1` pooled progress-bar UI shown in the screenshots above — while keeping mobile and stock-theme views as clean monochrome bars (`█████████░`) — simply import [`themes/t3-default-antigravity.json`](themes/t3-default-antigravity.json) using the **exact same URL**. The theme automatically follows T3 Code's UI language (`left` / `剩余` / `剩餘` / `残り` / `남음` / `übrig` / `restante` / `restant` / `осталось` / `kvar`) via `:lang(...)` and supports both Light and Dark modes.
 
-   > You can switch display styles live via query parameter (`?style=bars`, `?style=lines`, `?style=plain`, `?style=theme`) or `?lang=en|zh` without restarting the bridge — all styles share the same cached snapshot.
+   > Optional query overrides (`?style=bars`, `?style=lines`, `?style=plain`, `?style=theme`, `?lang=en|zh`) also work live without restarting the bridge and share the same cached snapshot. Use `?style=theme` if you prefer flat single-account cards without `Gemini` / `Claude & GPT` section headings on desktop.
 
 ---
 
@@ -125,7 +125,7 @@ python3 agyu.py --raw     # Raw JSON from agy
 
 ## Rebuilding / Auditing the Embedded Fonts
 
-The theme embeds 10 small COLRv0/CPAL + GSUB bar WOFF fonts (`~4.7–5.1 KB` each) plus 1 monochrome GSUB pill WOFF font (`~2.5 KB`; `~84 KB` total CSS / `~90 KB` JSON, well within T3's 100K-char CSS limit and 256 KiB import limit) so you don't need external font hosts. Every byte is reproducibly generated from source with zero npm dependencies:
+The theme embeds 10 small COLRv0/CPAL + GSUB bar WOFF fonts (`~4.9–5.3 KB` each) plus 2 monochrome GSUB fonts (`T3 Antigravity Pct` `~2.1 KB` and `T3 Antigravity Pill` `~2.5 KB`; `~88 KB` total CSS / `~94 KB` JSON, well within T3's 100K-char CSS limit and 256 KiB import limit) so you don't need external font hosts. Every byte is reproducibly generated from source with zero npm dependencies:
 
 ```bash
 node scripts/build-themes.mjs

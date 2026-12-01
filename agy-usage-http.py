@@ -243,6 +243,21 @@ def parse_finite_float(value: object) -> float | None:
     return num if math.isfinite(num) else None
 
 
+def _compute_pace_step(resets_at: str | None, window_mins: int | None) -> int | None:
+    if not resets_at or not window_mins or window_mins <= 0:
+        return None
+    try:
+        reset_dt = datetime.fromisoformat(resets_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    secs_left = (reset_dt - datetime.now(timezone.utc)).total_seconds()
+    window_secs = window_mins * 60.0
+    if secs_left <= 0 or secs_left > window_secs * 1.05:
+        return None
+    frac = min(1.0, secs_left / window_secs)
+    return max(1, min(19, int(round(frac * 20))))
+
+
 def apply_pace_marker(bar: str, resets_at: str | None, window_mins: int | None) -> str:
     """Encode remaining-time pace (1..19 / 20) directly into the 10 emoji squares.
 
@@ -250,18 +265,9 @@ def apply_pace_marker(bar: str, resets_at: str | None, window_mins: int | None) 
     Blink/HarfBuzz keeps all 10 characters in a single shaping run on macOS,
     Windows, and Linux, ligaturing into one atomic COLRv0 bar + pace tick.
     """
-    if not resets_at or not window_mins or window_mins <= 0:
+    pace_step = _compute_pace_step(resets_at, window_mins)
+    if pace_step is None:
         return bar
-    try:
-        reset_dt = datetime.fromisoformat(resets_at.replace("Z", "+00:00"))
-    except ValueError:
-        return bar
-    secs_left = (reset_dt - datetime.now(timezone.utc)).total_seconds()
-    window_secs = window_mins * 60.0
-    if secs_left <= 0 or secs_left > window_secs * 1.05:
-        return bar
-    frac = min(1.0, secs_left / window_secs)
-    pace_step = max(1, min(19, int(round(frac * 20))))
     slot = (pace_step - 1) // 2
     is_even = pace_step % 2 == 0
     chars = list(bar)
@@ -273,6 +279,39 @@ def apply_pace_marker(bar: str, resets_at: str | None, window_mins: int | None) 
     else:
         chars[slot] = "\U0001f7eb" if is_even else "\U0001f7ea"  # 🟫 or 🟪
     return "".join(chars)
+
+
+def apply_invisible_pace(bar: str, resets_at: str | None, window_mins: int | None) -> str:
+    """Encode remaining-time pace (1..19 / 20) invisibly inside the 10 block chars (`█`/`░`).
+
+    Inserts one zero-width format character (U+200C odd / U+200D even) after the
+    pace slot so stock T3 / iOS renders pure `█████████░` while the custom theme's
+    COLRv0 GSUB font renders the exact 6px cutout + 2px pace tick.
+    """
+    pace_step = _compute_pace_step(resets_at, window_mins)
+    if pace_step is None:
+        return bar
+    slot = (pace_step - 1) // 2
+    marker = "\u200d" if (pace_step % 2 == 0) else "\u200c"
+    chars = list(bar)
+    if slot >= len(chars):
+        return bar
+    chars.insert(slot + 1, marker)
+    return "".join(chars)
+
+
+_INV_PCT_CHARS = {str(d): chr(0xFE00 + d) * 2 for d in range(10)}
+_INV_PCT_CHARS["%"] = chr(0xFE0A) * 2
+
+
+def encode_invisible_pct(rem_display: int) -> str:
+    """Encode `<rem>%` as self-doubled zero-width Variation Selectors (U+FE00..U+FE0A).
+
+    Zero-width & invisible on stock T3 / iOS; ligated unambiguously (each symbol
+    has its own unique codepoint) into crisp 30px semi-bold digits by the
+    `T3 Antigravity Pct` font when the custom desktop theme is active.
+    """
+    return "".join(_INV_PCT_CHARS[ch] for ch in f"{rem_display}%")
 
 
 def build_raw_entry(
@@ -361,9 +400,15 @@ def format_entries_to_accounts(
             grouped[g_slug] = acct
         rem = max(0.0, min(100.0, float(e["remainingPct"])))
         used_pct = int(round(100.0 - rem))
+        rem_display = int(round(rem))
         w_label = e["wLabelZh"] if lang == "zh" else e["wLabelEn"]
         if style == "plain":
             label = w_label
+        elif style == "bars":
+            bar = apply_invisible_pace(make_stock_bar(rem, "bars"), e.get("resetsAt"), e.get("wMins"))
+            title_nb = w_label.replace("-", "\u2011").replace(" ", "\u00a0")
+            pct_encoded = encode_invisible_pct(rem_display)
+            label = f"{bar}\u2002\u2060{title_nb}\u2060\u2062\u2062\u200b{pct_encoded}"
         else:
             bar = make_stock_bar(rem, style)
             label = f"{bar}\u2002{w_label}"
