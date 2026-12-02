@@ -41,9 +41,9 @@ DEFAULT_MAX_STALE_SECS = int(os.environ.get("AGY_USAGE_MAX_STALE_SECS", "1800"))
 DEFAULT_COLD_WAIT_SECS = 8.0
 DEFAULT_INSTANCE_ID = os.environ.get("AGY_PROVIDER_INSTANCE_ID", "antigravity")
 DEFAULT_LANG = os.environ.get("AGY_USAGE_LANG", "en").lower()
-VALID_STYLES = ("bars", "dots", "lines", "plain", "theme")
-_env_style = os.environ.get("AGY_USAGE_STYLE", "bars").lower()
-DEFAULT_STYLE = _env_style if _env_style in VALID_STYLES else "bars"
+VALID_STYLES = ("plain", "bars", "dots", "lines", "theme")
+_env_style = os.environ.get("AGY_USAGE_STYLE", "plain").lower()
+DEFAULT_STYLE = _env_style if _env_style in VALID_STYLES else "plain"
 AUTH_TOKEN = os.environ.get("AGY_USAGE_TOKEN", "").strip()
 
 CACHE_DIR = Path.home() / ".cache"
@@ -305,6 +305,21 @@ def apply_invisible_pace(bar: str, resets_at: str | None, window_mins: int | Non
     return "".join(chars)
 
 
+def encode_invisible_state(
+    remaining_pct: float, resets_at: str | None, window_mins: int | None
+) -> str:
+    """Encode (filled 0..10, pace 0..19) as one zero-width Variation Selector (U+E0100..U+E01DB).
+
+    - iOS / stock T3 renders U+E0100..U+E01DB at exact 0.00px with zero tofu box,
+      zero layout shift, zero VoiceOver noise, and survives `.trim()`.
+    - Desktop custom theme maps U+E0100..U+E01DB via 1-step GSUB SingleSubst
+      directly into the fluid Variable COLRv0 purple bar + 135° hatch + pace tick.
+    """
+    filled = _bar_filled_count(remaining_pct, 10)
+    pace = _compute_pace_step(resets_at, window_mins) or 0
+    return chr(0xE0100 + filled * 20 + pace)
+
+
 def build_raw_entry(
     raw_group: str,
     raw_window: str,
@@ -393,7 +408,7 @@ def format_entries_to_accounts(
         used_pct = int(round(100.0 - rem))
         w_label = e["wLabelZh"] if lang == "zh" else e["wLabelEn"]
         if style == "plain":
-            label = w_label
+            label = f"{encode_invisible_state(rem, e.get('resetsAt'), e.get('wMins'))}{w_label}"
         else:
             bar = apply_invisible_pace(make_stock_bar(rem, style), e.get("resetsAt"), e.get("wMins"))
             label = f"{bar}\u2002{w_label}"
@@ -1131,7 +1146,7 @@ def main() -> int:
         "--style",
         choices=list(VALID_STYLES),
         default=DEFAULT_STYLE,
-        help="Display style: bars (default, stock theme), lines, plain, or theme (for custom T3 theme)",
+        help="Display style: plain (default, minimalist iOS-native + desktop purple bar), bars, dots, lines, or theme",
     )
     parser.add_argument("--plain", action="store_true", help="Alias for --style plain")
     parser.add_argument("--agy-bin", default="agy", help="Path to agy executable (default: agy)")

@@ -18,7 +18,7 @@ T3 Code supports custom **HTTP quota sources** (`Settings → Providers → Usag
    - **Zero token extraction / no private endpoints**: never reads OAuth tokens, keyrings, or internal Google URLs.
    - **Strict cooldown & no internal polling timer**: `agy-usage-http.py` has no background polling loop of its own. `start` warms the cache once on launch; thereafter it only invokes `agy` when `/usage` is requested (by T3 Limits, startup/config reload, or T3 background activity) and the snapshot is older than `--ttl` (default **300s / 5 min**), with exponential backoff on consecutive failures. *(Do not save `?refresh=1` in your T3 source URL — that query flag is for manual one-off refreshes only and intentionally bypasses both TTL and failure backoff.)*
    - **Stale-while-revalidate with timeout & expiry bounds**: serves warm cached snapshots in `<2ms` while refreshing asynchronously, caps cold-request waits at **8s** (below T3's 10s HTTP timeout, returning `503` + `Retry-After` if still warming up), and stops serving snapshots older than `--max-stale` (default **1800s / 30 min**) if refreshes keep failing.
-2. **Optional T3 Theme (`themes/t3-default-antigravity.json`)** — Works directly on the **exact same default `http://127.0.0.1:18766/usage` endpoint** with zero extra flags. Without the theme (e.g., on T3 mobile or stock desktop), the bridge renders clean grouped monochrome bars (`■■■■■■■■■□ 5-hour`). When you import this single universal theme, embedded zero-dependency **bar-only `COLRv0/CPAL + GSUB` WOFF fonts** (`scripts/build-themes.mjs`) upgrade the exact same response into T3's `#8c7bd1` purple progress bars (135° spent-share hatching, 6px pace cutout + 2px vertical tick, 4 responsive breakpoints `Med`/`Mid`/`Wide`/`XL`, Light/Dark support) **without overriding any letter or digit glyph** — every character 100% inherits whatever UI font you configure in T3 Code.
+2. **Optional T3 Theme (`themes/t3-default-antigravity.json`)** — Works directly on the **exact same default `http://127.0.0.1:18766/usage` endpoint** with zero extra flags. Without the theme (e.g., on T3 iOS mobile or stock desktop), the bridge renders minimalist native-style labels (`5-hour` / `Weekly` or `5小时` / `每周`) prefixed with a single zero-width Unicode Variation Selector (`U+E0100..U+E01DB`, exact `0px` on iOS/stock). When you import this single universal theme, a **single fluid Variable `COLRv0` + dual-palette `CPAL` + `GSUB` WOFF font** (`scripts/build-themes.mjs`, `~22 KB` total CSS — plus one compact `<480px` fallback) upgrades the exact same response into T3's `#8c7bd1` purple progress bars (135° spent-share hatching, 6px pace cutout + 2px vertical tick, seamless continuous width from `480px` to `1546px+`, Light/Dark support) **without overriding any letter or digit glyph** — every character 100% inherits whatever UI font you configure in T3 Code.
 3. **Bonus `agyu.py`** — A pretty terminal box viewer for quick checks from any shell.
 
 > **Important note on Google's policy:** As noted in [pingdotgg/t3code#43343](https://github.com/pingdotgg/t3code/discussions/43343), Google forum replies state that wrapping `agy -p` inside third-party apps is not officially supported on consumer plans, which is why T3 cannot ship built-in polling. This project is strictly an opt-in, local-only, user-run utility with on-demand caching and zero idle polling — use it at your own discretion.
@@ -77,9 +77,9 @@ python3 agy-usage-http.py stop
    - **URL**: `http://127.0.0.1:18766/usage`
    - **Bearer Token**: *(leave blank unless you set `AGY_USAGE_TOKEN`)*
    - **Label**: `Antigravity`
-3. *(Optional)* To upgrade desktop/web to the `#8c7bd1` purple progress-bar UI shown in the screenshots above — while keeping mobile and stock-theme views as clean monochrome bars (`■■■■■■■■■□`) and keeping **100% of text/numbers in your own T3 UI font** — simply import [`themes/t3-default-antigravity.json`](themes/t3-default-antigravity.json) using the **exact same URL**. Both Light and Dark modes are supported automatically.
+3. *(Optional)* To upgrade desktop/web to the `#8c7bd1` fluid purple progress-bar UI shown in the screenshots above — while keeping iOS mobile and stock-theme views as clean minimalist native labels (`5-hour` / `Weekly`) and keeping **100% of text/numbers in your own T3 UI font** — simply import [`themes/t3-default-antigravity.json`](themes/t3-default-antigravity.json) using the **exact same URL**. Both Light and Dark modes are supported automatically.
 
-   > Optional query overrides (`?style=bars`, `?style=dots`, `?style=lines`, `?style=plain`, `?lang=en|zh`) also work live without restarting the bridge and share the same cached snapshot.
+   > Optional query overrides (`?style=plain`, `?style=bars`, `?style=dots`, `?style=lines`, `?lang=en|zh`) also work live without restarting the bridge and share the same cached snapshot.
 
 ---
 
@@ -92,7 +92,7 @@ python3 agy-usage-http.py stop
 | `--max-stale` / `AGY_USAGE_MAX_STALE_SECS` | `1800` | Max age (seconds) to keep serving a cached snapshot when refreshes fail before returning `503` |
 | `--instance-id` / `AGY_PROVIDER_INSTANCE_ID` | `antigravity` | T3 `providerInstanceId` to attach the card to (does not switch `agy` login) |
 | `--lang` / `AGY_USAGE_LANG` | `en` | Window labels: `en` or `zh` (also overridable per-request via `?lang=`) |
-| `--style` / `AGY_USAGE_STYLE` | `bars` | Display style: `bars` (`■■■■■■■■■□`, stock/iOS default), `dots` (`●●●●●●●●●○`), `lines` (`━━━━━━━━━─`), `plain`, or `theme` (flat single-account cards); overridable per-request via `?style=` |
+| `--style` / `AGY_USAGE_STYLE` | `plain` | Display style: `plain` (default, minimalist iOS-native labels + invisible `U+E0100..U+E01DB` desktop bar state), `bars` (`■■■■■■■■■□`), `dots` (`●●●●●●●●●○`), `lines` (`━━━━━━━━━─`), or `theme` (flat single-account cards); overridable per-request via `?style=` |
 | `--plain` | `false` | Alias for `--style plain` |
 | `--agy-bin` | `agy` | Custom path to the `agy` binary |
 | `AGY_USAGE_TOKEN` | *(empty)* | Optional Bearer token required on `/usage` `Authorization` header |
@@ -125,7 +125,7 @@ python3 agyu.py --raw     # Raw JSON from agy
 
 ## Rebuilding / Auditing the Embedded Fonts
 
-The theme embeds 10 small bar-only COLRv0/CPAL + GSUB WOFF fonts (`~5 KB` each; `~80 KB` total CSS / `~86 KB` JSON, well within T3's 100K-char CSS limit and 256 KiB import limit) so you don't need external font hosts. Every byte is reproducibly generated from source with zero dependencies and zero third-party font files:
+The theme embeds just **2 small bar-only WOFF fonts** — one fluid **Variable `COLRv0` + dual-palette `CPAL` + `GSUB`** desktop font (`~6 KB`, driven by CSS `font-variation-settings: "BARW" tan(atan2(100cqi - 146px, 1px))` for seamless width adaptation across `480px..1546px+`) and one dual-palette compact fallback (`~4.8 KB` for `<480px`), totaling **`~22 KB` CSS / `~28 KB` JSON** (well within T3's 100K-char CSS limit and 256 KiB import limit). Every byte is reproducibly generated from source with zero dependencies and zero third-party font files:
 
 ```bash
 node scripts/build-themes.mjs
@@ -133,7 +133,7 @@ node scripts/build-themes.mjs
 
 ### Caveat on Theme CSS
 
-Because T3 Code's public `Usage → Limits` HTTP card DOM does not currently expose a source-ID attribute, the theme CSS matches HTTP quota cards whose first account group has 2+ windows (`section.space-y-3.rounded-xl.border.p-4`). By design, the embedded fonts only map bar characters (`■`/`□`, `●`/`○`, `━`/`─`, `█`/`░`, etc.) and never override any letter or digit glyph, so all text and numbers always match your configured T3 UI font. If a future T3 Code update changes those classes — or adds native pooled bars for `kind: "http"` sources — simply switch back to the stock T3 theme and keep running `agy-usage-http.py` as-is.
+Because T3 Code's public `Usage → Limits` HTTP card DOM does not currently expose a source-ID attribute, the theme CSS matches HTTP quota cards whose first account group has 2+ windows (`section.space-y-3.rounded-xl.border.p-4`). By design, the embedded fonts only map invisible state codepoints (`U+E0100..U+E01DB`) and bar characters (`■`/`□`, `●`/`○`, `━`/`─`, `█`/`░`, etc.), never overriding any letter or digit glyph, so all text and numbers always match your configured T3 UI font. If a future T3 Code update changes those classes — or adds native pooled bars for `kind: "http"` sources — simply switch back to the stock T3 theme and keep running `agy-usage-http.py` as-is.
 
 ## License
 
