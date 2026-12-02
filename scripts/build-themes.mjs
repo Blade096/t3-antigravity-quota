@@ -825,6 +825,63 @@ ${CARD_SEL} > h2 + div.space-y-1:last-child > h3 {
 }`;
 }
 
+// ---- Optional native-look theme: `?style=native` rows drawn like T3's own limit cards ----
+// T3 strips @font-palette-values from theme CSS, so light and dark colours are baked into separate fonts.
+const nativeBarFont = (familyName, palette) => buildWoffFont({
+  familyName, barX0: 4000, barX1: 10000, barY0: -620, barY1: 20, radius: 120, stripeW: 20, pitch: 140,
+  palettes: [palette], variable: { minPx: 300, maxPx: 1400, interiorHatchCount: 102 },
+});
+// Measured from T3's own Claude bar: track, hatch, fill, gap, tick
+const nativeFonts = {
+  dark: nativeBarFont("T3QBD", ["#070707", "#333438", "#53565d", "#000000", "#f5f5f5"]),
+  light: nativeBarFont("T3QBL", ["#f4f4f5", "#d9dade", "#c4c6cc", "#ffffff", "#18181b"]),
+  ...JSON.parse(fs.readFileSync(path.join(ROOT, "scripts", "native-icons.json"), "utf8")),
+};
+const NATIVE_ROW = "div.flex.justify-between.gap-3.text-sm.text-muted-foreground";
+const NATIVE_CARD_SEL = `section.space-y-3.rounded-xl.border.p-4:has(> h2 + div.space-y-1 > h3 + ${NATIVE_ROW})`;
+function buildNativeCss() {
+  const ROW = `${NATIVE_CARD_SEL} > div.space-y-1 > ${NATIVE_ROW}`;
+  const face = (n, d, u) => `@font-face { font-family: "${n}"; src: url("data:font/woff;base64,${d}") format("woff"); unicode-range: ${u}; }`;
+  return `/* Antigravity HTTP quota (?style=native) drawn like T3's own Codex/Claude limit cards */
+${face("T3 Quota Bar Dark", nativeFonts.dark, BAR_UNICODE_RANGE)}
+${face("T3 Quota Bar Light", nativeFonts.light, BAR_UNICODE_RANGE)}
+${face("T3 Quota Pace", nativeFonts.pace, "U+2192, U+2197-2198")}
+${face("T3 Quota Reset Dark", nativeFonts.resetDark, "U+65-66, U+69, U+6C, U+6E, U+72-74, U+B7")}
+${face("T3 Quota Reset Light", nativeFonts.resetLight, "U+65-66, U+69, U+6C, U+6E, U+72-74, U+B7")}
+${NATIVE_CARD_SEL} {
+  container: t3-antigravity / inline-size;
+  display: flex; flex-direction: column; gap: 12px;
+  border: none !important; padding: 0 !important; background: transparent !important; border-radius: 0 !important;
+}
+${NATIVE_CARD_SEL} > * { margin-top: 0 !important; }
+${NATIVE_CARD_SEL} > h2 { display: flex; align-items: center; gap: 10px; }
+${NATIVE_CARD_SEL} > h2::before { content: ""; width: 16px; height: 16px; flex-shrink: 0; background: url("${AGV_SVG_DATA_URL}") center / contain no-repeat; }
+${NATIVE_CARD_SEL} > div.space-y-1 { display: flex; flex-direction: column; gap: 12px; }
+${NATIVE_CARD_SEL} > div.space-y-1 > * { margin-top: 0 !important; }
+${NATIVE_CARD_SEL} > h2 + div.space-y-1:last-child > h3 { display: none; }
+${ROW} { padding: 16px; border: 1px solid color-mix(in srgb, var(--border) 60%, transparent); border-radius: 8px; }
+@container t3-antigravity (min-width: 560px) {
+  ${ROW} { display: grid; grid-template-columns: minmax(0, 1fr); height: 94px; overflow: hidden; }
+  ${ROW} > span:first-child {
+    grid-area: 1 / 1; align-self: start; margin-top: -22px; white-space: pre-line;
+    font-family: "T3 Quota Bar Light", "T3 Quota Pace", var(--font-sans, system-ui);
+    font-variation-settings: "BARW" tan(atan2(100cqi - 234px, 1px)); font-variant-emoji: normal; font-variant-ligatures: common-ligatures;
+    font-size: 32px; font-weight: 600; line-height: 0; font-variant-numeric: tabular-nums; color: var(--foreground);
+  }
+  .dark ${ROW} > span:first-child { font-family: "T3 Quota Bar Dark", "T3 Quota Pace", var(--font-sans, system-ui); }
+  ${ROW} > span:first-child::first-line { font-size: 14px; font-weight: 500; line-height: 63px; }
+  ${ROW} > span:first-child::after { content: "left"; margin-inline-start: 10px; font-size: 14px; font-weight: 400; color: var(--muted-foreground); }
+  ${ROW} > span:last-child {
+    grid-area: 1 / 1; align-self: center; justify-self: end; margin-inline-end: 8px; position: relative; z-index: 1;
+    box-sizing: border-box; width: 78px; height: 20px; padding: 10px 6px 0 0; border-radius: 4px; overflow: hidden; text-align: right;
+    background: none; color: var(--foreground);
+    font-family: "T3 Quota Reset Light", var(--font-sans, system-ui); font-size: 11px; font-weight: 400; line-height: 0; font-variant-numeric: tabular-nums;
+  }
+  ${ROW} > span:last-child::first-line { font-size: 11px; line-height: 0; word-spacing: 999px; color: transparent; }
+  .dark ${ROW} > span:last-child { font-family: "T3 Quota Reset Dark", var(--font-sans, system-ui); }
+}`;
+}
+
 const BASE_COLORS = {
   searchMatchBackground: "#ffde8b",
   searchMatchForeground: "#21180a",
@@ -966,3 +1023,8 @@ const theme = {
 const outPath = path.join(ROOT, "themes", "t3-default-antigravity.json");
 fs.writeFileSync(outPath, JSON.stringify(theme, null, 2) + "\n", "utf8");
 console.log("Wrote", path.relative(ROOT, outPath), `(${theme.css.length} chars CSS)`);
+
+const nativeTheme = { ...theme, name: "T3 Default · Antigravity (native look)", css: buildNativeCss() };
+const nativePath = path.join(ROOT, "themes", "t3-native-antigravity.json");
+fs.writeFileSync(nativePath, JSON.stringify(nativeTheme, null, 2) + "\n", "utf8");
+console.log("Wrote", path.relative(ROOT, nativePath), `(${nativeTheme.css.length} chars CSS)`);

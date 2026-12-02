@@ -41,7 +41,7 @@ DEFAULT_MAX_STALE_SECS = int(os.environ.get("AGY_USAGE_MAX_STALE_SECS", "1800"))
 DEFAULT_COLD_WAIT_SECS = 8.0
 DEFAULT_INSTANCE_ID = os.environ.get("AGY_PROVIDER_INSTANCE_ID", "antigravity")
 DEFAULT_LANG = os.environ.get("AGY_USAGE_LANG", "en").lower()
-VALID_STYLES = ("plain", "bars", "dots", "lines", "theme")
+VALID_STYLES = ("plain", "bars", "dots", "lines", "theme", "native")
 _env_style = os.environ.get("AGY_USAGE_STYLE", "plain").lower()
 DEFAULT_STYLE = _env_style if _env_style in VALID_STYLES else "plain"
 AUTH_TOKEN = os.environ.get("AGY_USAGE_TOKEN", "").strip()
@@ -350,6 +350,17 @@ def build_raw_entry(
     }
 
 
+def pace_arrow(used_pct: float, resets_at: str | None, window_mins: int | None) -> str:
+    """T3's own pace rule (5 points either side) as one arrow; the native theme draws its icon."""
+    if not resets_at or not window_mins:
+        return ""
+    reset_dt = datetime.fromisoformat(resets_at.replace("Z", "+00:00"))
+    secs_left = (reset_dt - datetime.now(timezone.utc)).total_seconds()
+    elapsed_pct = 100.0 * max(0.0, min(1.0, 1.0 - secs_left / (window_mins * 60.0)))
+    diff = used_pct - elapsed_pct
+    return "\u2197" if diff > 5 else ("\u2198" if diff < -5 else "\u2192")
+
+
 def format_entries_to_accounts(
     entries: list[dict], instance_id: str, lang: str, style: str
 ) -> list[dict]:
@@ -360,19 +371,24 @@ def format_entries_to_accounts(
         key=lambda e: (e["gOrder"], e["gSlug"], e["wOrder"], f"{e['gSlug']}_{e['wSlug']}"),
     )
 
-    if style == "theme":
+    if style in ("theme", "native"):
         windows: list[dict] = []
+        one_group = len({e["gSlug"] for e in ordered}) == 1
         for e in ordered:
             rem = max(0.0, min(100.0, float(e["remainingPct"])))
             used_pct = int(round(100.0 - rem))
             rem_display = int(round(rem))
             w_label = e["wLabelZh"] if lang == "zh" else e["wLabelEn"]
             title = f"{e['gLabel']} · {w_label}"
+            pace = ""
+            if style == "native":
+                title = w_label if one_group else title
+                pace = pace_arrow(used_pct, e.get("resetsAt"), e.get("wMins"))
             bar = apply_pace_marker(make_unicode_bar(rem), e.get("resetsAt"), e.get("wMins"))
             win: dict = {
                 "id": f"{e['gSlug']}_{e['wSlug']}",
                 "kind": e["wKind"],
-                "label": f"{bar}{title}\n{rem_display}%",
+                "label": f"{bar}{title}\n{rem_display}%{pace}",
                 "usedPercent": used_pct,
             }
             if e.get("resetsAt"):
@@ -1146,7 +1162,7 @@ def main() -> int:
         "--style",
         choices=list(VALID_STYLES),
         default=DEFAULT_STYLE,
-        help="Display style: plain (default, minimalist iOS-native + desktop purple bar), bars, dots, lines, or theme",
+        help="Display style: plain (default, minimalist iOS-native + desktop purple bar), bars, dots, lines, theme, or native (for the native-look theme)",
     )
     parser.add_argument("--plain", action="store_true", help="Alias for --style plain")
     parser.add_argument("--agy-bin", default="agy", help="Path to agy executable (default: agy)")
