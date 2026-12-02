@@ -352,9 +352,12 @@ def build_raw_entry(
 
 def pace_arrow(used_pct: float, resets_at: str | None, window_mins: int | None) -> str:
     """T3's own pace rule (5 points either side) as one arrow; the native theme draws its icon."""
-    if not resets_at or not window_mins:
+    if not resets_at or not window_mins or window_mins <= 0:
         return ""
-    reset_dt = datetime.fromisoformat(resets_at.replace("Z", "+00:00"))
+    try:
+        reset_dt = datetime.fromisoformat(resets_at.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
     secs_left = (reset_dt - datetime.now(timezone.utc)).total_seconds()
     elapsed_pct = 100.0 * max(0.0, min(1.0, 1.0 - secs_left / (window_mins * 60.0)))
     diff = used_pct - elapsed_pct

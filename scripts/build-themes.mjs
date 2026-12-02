@@ -3,15 +3,16 @@
  * Reproducible builder for the T3 Code Antigravity HTTP Quota theme
  * (`themes/t3-default-antigravity.json`).
  *
- * Generates zero-dependency Variable COLRv0 + dual-palette CPAL + GSUB OpenType WOFF
+ * Generates zero-dependency Variable COLRv0 + CPAL + GSUB OpenType WOFF
  * fonts that turn the 10 Unicode meter blocks (`■`/`□`, `●`/`○`, `━`/`─`, `█`/`░`,
  * `🟩`/`🟨`/`🟥`/`⬜` + inline pace slot) emitted by `agy-usage-http.py` into T3 Code's
  * signature Antigravity purple (#8c7bd1) pooled progress bars with 135° diagonal
  * hatching and 6px pace cutout.
  *
- * Uses a SINGLE fluid Variable COLRv0 font (`BARW` axis driven by CSS container-relative
- * `tan(atan2(100cqi - 146px, 1px))`) with dual Light/Dark CPAL palettes, plus one
- * compact dual-palette fallback font for ultra-narrow panes (< 480px). Zero embedded
+ * Uses fluid Variable COLRv0 fonts (`BARW` axis driven by CSS container-relative
+ * `tan(atan2(100cqi - 146px, 1px))`) baked as separate Light/Dark `@font-face`
+ * rules (since T3 Code's theme CSS sanitizer strips `@font-palette-values`), plus
+ * compact fallback fonts for ultra-narrow panes (< 480px). Zero embedded
  * digit/letter glyphs so all text 100% inherits the user's configured T3 Code UI font.
  */
 
@@ -647,7 +648,6 @@ function buildWoffFont({ familyName, barX0, barX1, barY0, barY1, radius, stripeW
 // Palette indices: 0=track, 1=hatch, 2=fill, 3=pace-halo, 4=pace-tick
 const LIGHT_PALETTE = ["#f4f4f6", "#e0dbf2", "#d4cef0", "#ffffff", "#18181b"];
 const DARK_PALETTE  = ["#141417", "#2b273c", "#3e3858", "#0b0b0d", "#f4f4f5"];
-const DUAL_PALETTES = [LIGHT_PALETTE, DARK_PALETTE];
 
 // Geometry at 14px single-line label (UPM = 280 -> exact 1px = 20 font units):
 // Pure bar-only Variable COLRv0 font — ZERO digit or letter glyphs so every character
@@ -655,22 +655,27 @@ const DUAL_PALETTES = [LIGHT_PALETTE, DARK_PALETTE];
 //   Card height = 64px (16px padding top/bottom + 32px bar, centered on 14px label).
 //   14px text optical center is ~5px (+100 units) above baseline -> 32px bar: barY0 = -220, barY1 = +420.
 //   Left column = 112px (barX0 = 2240); BARW axis spans 300px..1400px (cardWidth 446px..1546px).
-//   Dual CPAL palettes (0=Light, 1=Dark) eliminate duplicate dark fonts completely!
+//   T3 Code's theme CSS sanitizer strips `@font-palette-values`, so Light and Dark palettes
+//   are baked into separate `@font-face` fonts and switched via `.dark` `font-family`.
+const compactFont = (familyName, palette) => buildWoffFont({
+  familyName,
+  barX0: 0, barX1: 1960, barY0: 22, barY1: 180,
+  radius: 56, stripeW: 20, pitch: 120,
+  palettes: [palette],
+  advanceWidth: 2120,
+});
+const barFont = (familyName, palette) => buildWoffFont({
+  familyName,
+  barX0: 2240, barX1: 8240, barY0: -220, barY1: 420,
+  radius: 120, stripeW: 20, pitch: 120,
+  palettes: [palette],
+  variable: { minPx: 300, maxPx: 1400, interiorHatchCount: 118 },
+});
 const fonts = {
-  compact: buildWoffFont({
-    familyName: "T3AGVCompact",
-    barX0: 0, barX1: 1960, barY0: 22, barY1: 180,
-    radius: 56, stripeW: 20, pitch: 120,
-    palettes: DUAL_PALETTES,
-    advanceWidth: 2120,
-  }),
-  bar: buildWoffFont({
-    familyName: "T3AGVBar",
-    barX0: 2240, barX1: 8240, barY0: -220, barY1: 420,
-    radius: 120, stripeW: 20, pitch: 120,
-    palettes: DUAL_PALETTES,
-    variable: { minPx: 300, maxPx: 1400, interiorHatchCount: 118 },
-  }),
+  compactLight: compactFont("T3AGVCompactLight", LIGHT_PALETTE),
+  compactDark: compactFont("T3AGVCompactDark", DARK_PALETTE),
+  barLight: barFont("T3AGVBarLight", LIGHT_PALETTE),
+  barDark: barFont("T3AGVBarDark", DARK_PALETTE),
 };
 const BAR_UNICODE_RANGE = "U+1F7E5-1F7EB, U+2B1B-2B1C, U+2500-2501, U+2588, U+2591, U+25A0-25A1, U+25CB, U+25CF, U+2002, U+2063-2064, U+E0100-E01DB";
 
@@ -692,34 +697,36 @@ const CARD_SEL = `section.space-y-3.rounded-xl.border.p-4:has(> h2 + div.space-y
 const ROW_SEL = `${CARD_SEL} > div.space-y-1 > h3 ~ div.flex.justify-between.gap-3.text-sm.text-muted-foreground`;
 
 function buildCss() {
-  return `/* Antigravity HTTP quota — single fluid Variable COLRv0 + dual-palette CPAL theme (#8c7bd1), 100% inherits user UI font */
+  return `/* Antigravity HTTP quota — fluid Variable COLRv0 theme (#8c7bd1, Light & Dark), 100% inherits user UI font */
 @font-face {
-  font-family: "T3 Antigravity Compact";
-  src: url("data:font/woff;base64,${fonts.compact}") format("woff");
+  font-family: "T3 Antigravity Compact Light";
+  src: url("data:font/woff;base64,${fonts.compactLight}") format("woff");
   unicode-range: ${BAR_UNICODE_RANGE};
 }
 @font-face {
-  font-family: "T3 Antigravity Bar";
-  src: url("data:font/woff;base64,${fonts.bar}") format("woff");
+  font-family: "T3 Antigravity Compact Dark";
+  src: url("data:font/woff;base64,${fonts.compactDark}") format("woff");
   unicode-range: ${BAR_UNICODE_RANGE};
 }
-@font-palette-values --t3-agv-compact-dark {
-  font-family: "T3 Antigravity Compact";
-  base-palette: 1;
+@font-face {
+  font-family: "T3 Antigravity Bar Light";
+  src: url("data:font/woff;base64,${fonts.barLight}") format("woff");
+  unicode-range: ${BAR_UNICODE_RANGE};
 }
-@font-palette-values --t3-agv-bar-dark {
-  font-family: "T3 Antigravity Bar";
-  base-palette: 1;
+@font-face {
+  font-family: "T3 Antigravity Bar Dark";
+  src: url("data:font/woff;base64,${fonts.barDark}") format("woff");
+  unicode-range: ${BAR_UNICODE_RANGE};
 }
 
 /* Ultra-narrow fallback (< 480px) */
 ${ROW_SEL} > span:first-child {
-  font-family: "T3 Antigravity Compact", var(--font-sans, system-ui);
+  font-family: "T3 Antigravity Compact Light", var(--font-sans, system-ui);
   font-variant-emoji: normal;
   font-variant-ligatures: common-ligatures;
 }
 .dark ${ROW_SEL} > span:first-child {
-  font-palette: --t3-agv-compact-dark;
+  font-family: "T3 Antigravity Compact Dark", var(--font-sans, system-ui);
 }
 
 /* Match T3 native UsageLimitsPooled section */
@@ -791,7 +798,7 @@ ${CARD_SEL} > h2 + div.space-y-1:last-child > h3 {
     align-self: center;
     display: block;
     white-space: nowrap;
-    font-family: "T3 Antigravity Bar", var(--font-sans, system-ui);
+    font-family: "T3 Antigravity Bar Light", var(--font-sans, system-ui);
     font-variation-settings: "BARW" tan(atan2(100cqi - 146px, 1px));
     font-size: 14px;
     font-weight: 500;
@@ -801,7 +808,7 @@ ${CARD_SEL} > h2 + div.space-y-1:last-child > h3 {
     color: var(--foreground);
   }
   .dark ${ROW_SEL} > span:first-child {
-    font-palette: --t3-agv-bar-dark;
+    font-family: "T3 Antigravity Bar Dark", var(--font-sans, system-ui);
   }
   ${ROW_SEL} > span:last-child {
     grid-area: 1 / 1;
