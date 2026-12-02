@@ -5,6 +5,15 @@ Show **Google Antigravity (`agy`)** subscription quotas inside **T3 Code's nativ
 ![Light Mode Preview](docs/preview-light.png)
 ![Dark Mode Preview](docs/preview-dark.png)
 
+<details>
+<summary>iOS / stock T3 preview (same URL, no theme required)</summary>
+
+<p>
+  <img src="docs/preview-ios.png" width="380" alt="iOS / Stock T3 Preview" />
+</p>
+
+</details>
+
 ## Why this exists
 
 After [pingdotgg/t3code#43026](https://github.com/pingdotgg/t3code/pull/43026) removed direct polling of Google's internal quota APIs, Antigravity accounts no longer appear in `Usage → Limits`.
@@ -27,9 +36,11 @@ T3 Code supports custom **HTTP quota sources** (`Settings → Providers → Usag
 
 ## Quick Start (3 Steps)
 
+Requires **Python 3.10+** (standard library only) and standalone **`agy` CLI `>= 1.1.11`**. *(Node.js is only needed if you want to rebuild the theme fonts from source.)*
+
 ### 1. Sign in to the standalone `agy` CLI (`>= 1.1.11`)
 
-Make sure you have **`agy` CLI `>= 1.1.11`** installed and signed in on the **same machine where your target T3 Code server runs** (older `agy` versions treated `-p /usage` as a regular prompt). It uses your normal `~/.gemini/antigravity-cli` sign-in, separate from T3's isolated ACP profile:
+Make sure **`agy` CLI `>= 1.1.11`** is installed and signed in under the **same OS user & machine where your target T3 Code server runs** (older `agy` versions treated `-p /usage` as a regular prompt). It uses your normal `~/.gemini/antigravity-cli` sign-in, separate from T3's isolated ACP profile:
 
 ```bash
 # macOS / Linux
@@ -45,41 +56,47 @@ Verify the JSON contains `command.data.groups` with `remaining_fraction` buckets
 
 ### 2. Start the local HTTP bridge
 
-Run the bridge on the **same host/environment as the T3 Code server** that will fetch the HTTP source (for remote/linked T3 environments, `127.0.0.1:18766` resolves to that remote environment's loopback):
+Run the bridge on the **same host/environment as the T3 Code server** that will fetch the HTTP source (for remote/linked T3 environments, run it on that remote machine where `127.0.0.1:18766` resolves):
 
 ```bash
 # macOS / Linux (POSIX background daemon; warms cache once on startup)
 python3 agy-usage-http.py start              # English labels (default)
 python3 agy-usage-http.py start --lang zh    # Chinese labels (5小时 / 每周)
 
-# Windows (run in foreground; start/stop/restart daemon commands are POSIX-only)
+# Windows PowerShell (run in foreground; keep terminal open, Ctrl+C to stop)
 python agy-usage-http.py serve --warm
 ```
 
-Verify it responds with `version: 1` JSON:
+Verify it returns `HTTP 200` with `"version": 1` JSON *(if the first cold call returns `503 warming_up`, wait ~5s for `agy` to finish and retry)*:
 
 ```bash
-curl -s http://127.0.0.1:18766/usage
+# macOS / Linux
+curl -i http://127.0.0.1:18766/usage
+
+# Windows PowerShell
+curl.exe -i http://127.0.0.1:18766/usage
 ```
 
 Manage the background process on macOS / Linux anytime:
 
 ```bash
 python3 agy-usage-http.py status
-python3 agy-usage-http.py restart
+python3 agy-usage-http.py restart            # pass full flags if changing options (see below)
 python3 agy-usage-http.py stop
 ```
 
 ### 3. Add it in T3 Code
 
 1. Open **Settings → Providers → Usage providers → Add HTTP source** (`设置 → 提供商 → 用量数据提供方 → 添加 HTTP 来源`).
-2. Fill in:
+2. Fill in and **Save**:
    - **URL**: `http://127.0.0.1:18766/usage`
    - **Bearer Token**: *(leave blank unless you set `AGY_USAGE_TOKEN`)*
    - **Label**: `Antigravity`
-3. *(Optional)* To upgrade desktop/web to the `#8c7bd1` fluid purple progress-bar UI shown in the screenshots above — while keeping iOS mobile and stock-theme views as clean minimalist native labels (`5-hour` / `Weekly`) and keeping **100% of text/numbers in your own T3 UI font** — simply import [`themes/t3-default-antigravity.json`](themes/t3-default-antigravity.json) using the **exact same URL**. Both Light and Dark modes are supported automatically.
-
-   > Optional query overrides (`?style=plain`, `?style=bars`, `?style=dots`, `?style=lines`, `?lang=en|zh`) also work live without restarting the bridge and share the same cached snapshot.
+3. Open **Usage → Limits** (`Cmd/Ctrl + U`) — you should immediately see grouped minimalist rows (`5-hour` / `Weekly` or `5小时` / `每周`, as in the iOS/stock preview above). Seeing clean text labels without bars means the bridge is working.
+4. *(Optional desktop/web purple bars)* Open **Settings → Appearance → Add theme → Theme file** (`设置 → 外观 → 添加主题`), import [`themes/t3-default-antigravity.json`](themes/t3-default-antigravity.json), and select **`T3 Default · Antigravity`**.
+   - Works on the **exact same default `http://127.0.0.1:18766/usage` URL** (no `--style theme` flag needed).
+   - Desktop/Web automatically upgrades to the `#8c7bd1` fluid purple progress bars (Light & Dark, 100% inheriting your configured T3 UI font), while iOS keeps clean minimalist labels.
+   - To revert anytime, switch back to the built-in **`T3 Code`** theme in **Settings → Appearance**.
 
 ---
 
@@ -87,15 +104,59 @@ python3 agy-usage-http.py stop
 
 | Flag / Env Var | Default | Description |
 | --- | --- | --- |
-| `--port` / `AGY_USAGE_HTTP_PORT` | `18766` | HTTP port (binds `127.0.0.1` by default; non-default host/port uses separate PID/cache files) |
-| `--ttl` / `AGY_USAGE_TTL_SECS` | `300` | Minimum cooldown between `agy` refreshes (seconds) |
-| `--max-stale` / `AGY_USAGE_MAX_STALE_SECS` | `1800` | Max age (seconds) to keep serving a cached snapshot when refreshes fail before returning `503` |
-| `--instance-id` / `AGY_PROVIDER_INSTANCE_ID` | `antigravity` | T3 `providerInstanceId` to attach the card to (does not switch `agy` login) |
-| `--lang` / `AGY_USAGE_LANG` | `en` | Window labels: `en` or `zh` (also overridable per-request via `?lang=`) |
-| `--style` / `AGY_USAGE_STYLE` | `plain` | Display style: `plain` (default, minimalist iOS-native labels + invisible `U+E0100..U+E01DB` desktop bar state), `bars` (`■■■■■■■■■□`), `dots` (`●●●●●●●●●○`), `lines` (`━━━━━━━━━─`), or `theme` (flat single-account cards); overridable per-request via `?style=` |
+| `--host` | `127.0.0.1` | Bind address (non-default host/port uses separate PID/cache/log files) |
+| `--port` / `AGY_USAGE_HTTP_PORT` | `18766` | HTTP port |
+| `--ttl` / `AGY_USAGE_TTL_SECS` | `300` | Minimum cooldown between `agy` refreshes in seconds (minimum `30`) |
+| `--max-stale` / `AGY_USAGE_MAX_STALE_SECS` | `1800` | Max age in seconds to serve a cached snapshot when refreshes fail before returning `503` (must be `>= --ttl`) |
+| `--warm` | `false` (`serve`) / on (`start`) | Kick off one background cache warm-up on startup |
+| `--instance-id` / `AGY_PROVIDER_INSTANCE_ID` | `antigravity` | T3 `providerInstanceId` to attach the card to (matches your provider instance ID in T3; does not switch `agy` login) |
+| `--lang` / `AGY_USAGE_LANG` | `en` | Window labels (`en` or `zh`; changes only window labels, not T3's UI locale; overridable via `?lang=`) |
+| `--style` / `AGY_USAGE_STYLE` | `plain` | Display style: `plain` (**recommended default** — minimalist on iOS/stock + full fluid purple bars with the desktop theme), `bars` (`■■■■■■■■■□`), `dots` (`●●●●●●●●●○`), `lines` (`━━━━━━━━━─`), or `theme` (optional legacy single-card layout, **not** required for the theme); overridable via `?style=` |
 | `--plain` | `false` | Alias for `--style plain` |
 | `--agy-bin` | `agy` | Custom path to the `agy` binary |
 | `AGY_USAGE_TOKEN` | *(empty)* | Optional Bearer token required on `/usage` `Authorization` header |
+
+### Common Recipes
+
+```bash
+# Try a different language or bar style live without restarting (shares the same cache)
+curl -i "http://127.0.0.1:18766/usage?lang=zh&style=bars"
+
+# Persist new options on a running macOS/Linux daemon
+# (Note: running `start` while already running prints "Already running" and keeps old flags;
+#  use `restart` with all custom flags you want kept.)
+python3 agy-usage-http.py restart --lang zh --ttl 300
+
+# After switching your standalone `agy` Google account, force one immediate refresh
+# (do NOT save `?refresh=1` in your T3 Code source URL)
+curl -i "http://127.0.0.1:18766/usage?refresh=1"
+```
+
+---
+
+## Troubleshooting & Uninstall
+
+### Quick diagnostics
+
+```bash
+# Check daemon health, cache age, active style/lang, and last error code
+curl -i http://127.0.0.1:18766/health
+
+# Test the underlying CLI independently
+python3 agyu.py
+```
+
+- **`503 warming_up`**: Normal on the very first cold request — `/usage` waits up to 8s synchronously while `agy` finishes (up to 60s timeout). Retry a few seconds later.
+- **`401 unauthorized`**: `AGY_USAGE_TOKEN` is set on the bridge, so add the matching **Bearer Token** in T3's HTTP source settings.
+- **`cli_not_found`**: `agy` is not on the daemon's `PATH`. Restart with `--agy-bin /full/path/to/agy`.
+- **Logs & cache files**: stored at `~/.cache/agy-usage-http.log`, `~/.cache/agy-usage-http.json`, and `~/.cache/agy-usage-http.pid` (or `~/.cache/agy-usage-http-<host>-<port>.*` for custom host/port).
+
+### Uninstall
+
+1. Stop the bridge: `python3 agy-usage-http.py stop` on macOS/Linux (or `Ctrl+C` in the Windows terminal).
+2. Remove the HTTP source in T3 Code (**Settings → Providers → Usage providers**).
+3. *(If you imported the theme)* Switch back to **`T3 Code`** in **Settings → Appearance** and delete `T3 Default · Antigravity`.
+4. Optionally remove cached files: `rm -f ~/.cache/agy-usage-http*`.
 
 ---
 
