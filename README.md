@@ -107,6 +107,11 @@ Prefer Antigravity to look like T3's own Codex and Claude cards (large percentag
 1. Change the HTTP source URL to `http://127.0.0.1:18766/usage?style=native`.
 2. Import [`themes/t3-native-antigravity.json`](themes/t3-native-antigravity.json) instead of the purple theme.
 
+For a blue, violet, and green fill based on the Antigravity icon, import
+[`themes/t3-native-antigravity-gradient.json`](themes/t3-native-antigravity-gradient.json).
+It uses the same `?style=native` endpoint and supports light and dark mode.
+The gradient uses COLRv1 and requires desktop or a compatible Chromium browser.
+
 Limits of this theme:
 
 - It needs T3 in English and a card at least 560px wide.
@@ -215,6 +220,12 @@ The native-look theme also embeds three icon fonts from `scripts/native-icons.js
 
 ```bash
 uv run --no-project --with fonttools python scripts/build-native-icons.py
+```
+
+After rebuilding the native-look theme, regenerate its gradient variant with:
+
+```bash
+uv run --no-project --with fonttools==4.61.1 python scripts/build-gradient-theme.py
 ```
 
 ### Caveat on Theme CSS
