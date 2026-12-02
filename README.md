@@ -98,6 +98,25 @@ python3 agy-usage-http.py stop
    - Desktop/Web automatically upgrades to the `#8c7bd1` fluid purple progress bars (Light & Dark, 100% inheriting your configured T3 UI font), while iOS keeps clean minimalist labels.
    - To revert anytime, switch back to the built-in **`T3 Code`** theme in **Settings → Appearance**.
 
+### Optional: native-look theme
+
+Prefer Antigravity to look like T3's own Codex and Claude cards (large percentage, pace icon, grey bar, reset label on the bar)?
+
+![Native-look theme below T3's Claude cards](docs/preview-native-dark.png)
+
+1. Change the HTTP source URL to `http://127.0.0.1:18766/usage?style=native`.
+2. Import [`themes/t3-native-antigravity.json`](themes/t3-native-antigravity.json) instead of the purple theme.
+
+Limits of this theme:
+
+- It needs T3 in English and a card at least 560px wide.
+- The bar fills in 10% steps.
+- `resets now` and `Resets momentarily` are not drawn correctly.
+- Like any HTTP source, the bar has no hover card or click action.
+- Its reset-label font blanks the letters `e f i l n r s t`, in the reset text only.
+
+Use the default URL on iOS or with any other theme.
+
 ---
 
 ## Options
@@ -111,7 +130,7 @@ python3 agy-usage-http.py stop
 | `--warm` | `false` (`serve`) / on (`start`) | Kick off one background cache warm-up on startup |
 | `--instance-id` / `AGY_PROVIDER_INSTANCE_ID` | `antigravity` | T3 `providerInstanceId` to attach the card to (matches your provider instance ID in T3; does not switch `agy` login) |
 | `--lang` / `AGY_USAGE_LANG` | `en` | Window labels (`en` or `zh`; changes only window labels, not T3's UI locale; overridable via `?lang=`) |
-| `--style` / `AGY_USAGE_STYLE` | `plain` | Display style: `plain` (**recommended default** — minimalist on iOS/stock + full fluid purple bars with the desktop theme), `bars` (`■■■■■■■■■□`), `dots` (`●●●●●●●●●○`), `lines` (`━━━━━━━━━─`), or `theme` (optional legacy single-card layout, **not** required for the theme); overridable via `?style=` |
+| `--style` / `AGY_USAGE_STYLE` | `plain` | Display style: `plain` (**recommended default** — minimalist on iOS/stock + full fluid purple bars with the desktop theme), `bars` (`■■■■■■■■■□`), `dots` (`●●●●●●●●●○`), `lines` (`━━━━━━━━━─`), `theme` (optional legacy single-card layout, **not** required for the theme), or `native` (only for the [native-look theme](#optional-native-look-theme)); overridable via `?style=` |
 | `--plain` | `false` | Alias for `--style plain` |
 | `--agy-bin` | `agy` | Custom path to the `agy` binary |
 | `AGY_USAGE_TOKEN` | *(empty)* | Optional Bearer token required on `/usage` `Authorization` header |
@@ -190,6 +209,12 @@ The theme embeds just **2 small bar-only WOFF fonts** — one fluid **Variable `
 
 ```bash
 node scripts/build-themes.mjs
+```
+
+The native-look theme also embeds three icon fonts from `scripts/native-icons.json`. Rebuild them only if you change the icons (this step needs `fonttools`):
+
+```bash
+uv run --no-project --with fonttools python scripts/build-native-icons.py
 ```
 
 ### Caveat on Theme CSS
